@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   COLLECTIONS,
@@ -13,7 +14,8 @@ import {
   isShowroomOpen,
 } from "@/config/site";
 import { ROOM_LAYOUTS } from "@/config/layouts";
-import { WALL_SPECS, formatFeetInches, planRoom, summarizePlan, wallsFromParams } from "@/engine/kitchen-planner";
+import { measuredFromParams, quotePlanText } from "@/engine/kitchen-planner";
+import { checkContact, submitLead, type LeadReceipt } from "@/lib/submit-lead";
 import type { CeilingHeightFt, LayoutId } from "@/config/site";
 import {
   captureUtmParams,
@@ -27,10 +29,7 @@ const StudioCanvas = dynamic(
   { ssr: false }
 );
 
-interface ConfirmationResult {
-  leadId: string;
-  filesReceived?: number;
-}
+type ConfirmationResult = LeadReceipt;
 
 /** Shared Confirmation Screen with 3D Flat-Pack Assembling Into a Cabinet */
 function LeadConfirmationCard({
@@ -94,7 +93,13 @@ function LeadConfirmationCard({
             {title}
           </h3>
           <p style={{ margin: "0 0 0.85rem", color: "var(--fg-muted)" }}>{summary}</p>
-          {typeof result.filesReceived === "number" && result.filesReceived > 0 && (
+          {result.filesNotReceived.length > 0 && (
+            <p className="form-error" style={{ margin: "0 0 0.85rem" }}>
+              Your request arrived, but these files did not: {result.filesNotReceived.join(", ")}. We
+              have their names and will ask you for them.
+            </p>
+          )}
+          {result.filesReceived > 0 && (
             <p className="mono-label" style={{ marginBottom: "0.75rem" }}>
               Files received: {result.filesReceived}
             </p>
@@ -140,11 +145,7 @@ function useAttachedConfig() {
     if (layout && layout in ROOM_LAYOUTS) {
       const lid = layout as LayoutId;
       const ceil = (["8", "9", "10"].includes(ceiling ?? "") ? Number(ceiling) : 9) as CeilingHeightFt;
-      const walls = wallsFromParams(lid, (k) => sp.get(k));
-      const p = planRoom(lid, walls, ceil);
-      const sched = summarizePlan(p);
-      const wallText = WALL_SPECS[lid].map((w) => `${w.label.toLowerCase()} ${formatFeetInches(walls[w.key])}`).join(", ");
-      plan = `${wallText}; ${sched.cabinetCount + sched.stackedUpperCount} cabinets, ${formatFeetInches(p.totals.baseRunIn)} of base cabinets`;
+      plan = quotePlanText(lid, measuredFromParams(lid, (k) => sp.get(k)), ceil);
     }
     return {
       plan,
@@ -213,9 +214,15 @@ export function SendAPlanForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const localErrors = checkContact(name, email);
+    setFieldErrors(localErrors);
+    if (Object.keys(localErrors).length) {
+      setError("Check the highlighted fields.");
+      document.getElementById(`plan-${Object.keys(localErrors)[0]}`)?.focus();
+      return;
+    }
     setSubmitting(true);
     setError("");
-    setFieldErrors({});
 
     try {
       const payload = {
@@ -242,15 +249,10 @@ export function SendAPlanForm() {
         website_url: honeypot,
       };
 
-      const fd = new FormData();
-      fd.append("payload", JSON.stringify(payload));
-      files.forEach((f) => fd.append("files", f));
-
-      const res = await fetch("/api/leads", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || "Please check your details and try again.");
-        if (data.fieldErrors) setFieldErrors(data.fieldErrors);
+      const outcome = await submitLead(payload, files);
+      if (!outcome.ok) {
+        setError(outcome.error);
+        setFieldErrors(outcome.fieldErrors ?? {});
         return;
       }
 
@@ -260,9 +262,7 @@ export function SendAPlanForm() {
         files: files.length,
         usedConfigurator: payload.usedConfigurator,
       });
-      setConfirmed({ leadId: data.leadId, filesReceived: data.filesReceived });
-    } catch {
-      setError("Network error while sending your plan. Please try again.");
+      setConfirmed(outcome.receipt);
     } finally {
       setSubmitting(false);
     }
@@ -646,14 +646,15 @@ export function SendAPlanForm() {
  * 2. BOOK A VISIT / PREVIEW LIST (Homeowners)
  * Until OPENING_DATE is set, offers virtual consultation & preview list only.
  */
-export function BookVisitForm() {
+export function BookVisitForm({ quote = false }: { quote?: boolean }) {
   const pathname = usePathname();
   const attachedConfig = useAttachedConfig();
   const open = isShowroomOpen();
   const startedRef = useRef(false);
 
+  const formName = quote ? "quote-request" : "book-visit";
   const [visitType, setVisitType] = useState(
-    open ? "Showroom visit" : "Join preview list (Be first through the doors)"
+    quote ? "Quote" : open ? "Showroom visit" : "Join preview list (Be first through the doors)"
   );
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -673,17 +674,23 @@ export function BookVisitForm() {
   const markStart = () => {
     if (!startedRef.current) {
       startedRef.current = true;
-      trackEvent("form_start", { form: "book-visit", page: pathname });
+      trackEvent("form_start", { form: formName, page: pathname });
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const localErrors = checkContact(name, email);
+    setFieldErrors(localErrors);
+    if (Object.keys(localErrors).length) {
+      setError("Check the highlighted fields.");
+      document.getElementById(`visit-${Object.keys(localErrors)[0]}`)?.focus();
+      return;
+    }
     setSubmitting(true);
     setError("");
-    setFieldErrors({});
     try {
-      const formType = visitType.toLowerCase().includes("preview")
+      const formType = quote ? "quote-request" : visitType.toLowerCase().includes("preview")
         ? "preview-list"
         : "book-visit";
       const payload = {
@@ -703,15 +710,10 @@ export function BookVisitForm() {
         utm: captureUtmParams(),
         website_url: honeypot,
       };
-      const fd = new FormData();
-      fd.append("payload", JSON.stringify(payload));
-      files.forEach((f) => fd.append("files", f));
-
-      const res = await fetch("/api/leads", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || "Please check your details.");
-        if (data.fieldErrors) setFieldErrors(data.fieldErrors);
+      const outcome = await submitLead(payload, files);
+      if (!outcome.ok) {
+        setError(outcome.error);
+        setFieldErrors(outcome.fieldErrors ?? {});
         return;
       }
       trackEvent("form_submit", {
@@ -719,9 +721,7 @@ export function BookVisitForm() {
         audience: "homeowner",
         usedConfigurator: payload.usedConfigurator,
       });
-      setConfirmed({ leadId: data.leadId, filesReceived: data.filesReceived });
-    } catch {
-      setError("Network error. Please retry.");
+      setConfirmed(outcome.receipt);
     } finally {
       setSubmitting(false);
     }
@@ -730,9 +730,11 @@ export function BookVisitForm() {
   if (confirmed) {
     return (
       <LeadConfirmationCard
-        title={open ? "Request received." : "You are on the preview list."}
+        title={quote ? "Quote request received." : open ? "Request received." : "You are on the preview list."}
         summary={
-          open
+          quote
+            ? "We have your measurements. A person checks every cabinet, filler and panel before you get a price."
+            : open
             ? "We have your consultation request and room notes. Our DFW design team will confirm your appointment directly."
             : "We will invite preview-list homeowners first as soon as the Dallas–Fort Worth showroom doors open, and follow up on any virtual consultation notes."
         }
@@ -743,11 +745,11 @@ export function BookVisitForm() {
   }
 
   return (
-    <form onSubmit={handleSubmit} noValidate aria-label="Book a visit or join preview list">
+    <form onSubmit={handleSubmit} noValidate aria-label={quote ? "Quote request" : "Book a visit or join preview list"}>
       {attachedConfig && (
         <div className="arch-card" style={{ marginBottom: "1.5rem" }} id="attached-compose-summary">
           <span className="mono-label" style={{ color: "var(--accent)" }}>
-            Saved kitchen configuration attached
+            Attached from the studio
           </span>
           <p style={{ margin: "0.35rem 0 0", fontSize: "0.95rem" }}>
             Layout:{" "}
@@ -756,15 +758,28 @@ export function BookVisitForm() {
                 ? ROOM_LAYOUTS[attachedConfig.layout as keyof typeof ROOM_LAYOUTS].name
                 : attachedConfig.layout}
             </strong>{" "}
-            · Door style: <strong>{attachedConfig.collection}</strong> · Finish:{" "}
-            <strong>{attachedConfig.finish}</strong> · Ceiling:{" "}
+            · Door style:{" "}
+            <strong>{COLLECTIONS[attachedConfig.collection as keyof typeof COLLECTIONS]?.name ?? attachedConfig.collection}</strong>{" "}
+            · Finish: <strong>{FINISHES[attachedConfig.finish as keyof typeof FINISHES]?.name ?? attachedConfig.finish}</strong> · Ceiling:{" "}
             <strong>{attachedConfig.ceiling} ft</strong>
             {attachedConfig.plan && <><br />{attachedConfig.plan}</>}
           </p>
+          {quote && attachedConfig.shareUrl && (
+            <p style={{ margin: "0.5rem 0 0", fontSize: "0.95rem" }}>
+              <Link className="pp-link" href={attachedConfig.shareUrl.replace(/^https?:\/\/[^/]+/, "")}>Change it in the studio</Link>
+            </p>
+          )}
         </div>
       )}
 
-      {open && SITE_CONFIG.CAL_BOOKING_URL && (
+      {quote && !attachedConfig && (
+        <p className="form-hint" style={{ marginBottom: "1.5rem" }}>
+          No kitchen is attached. <Link className="pp-link" href="/compose">Build one in the studio</Link>, or give us your
+          measurements below.
+        </p>
+      )}
+
+      {!quote && open && SITE_CONFIG.CAL_BOOKING_URL && (
         <div className="arch-card" style={{ marginBottom: "1.5rem" }}>
           <p className="mono-label" style={{ marginBottom: "0.4rem" }}>Direct calendar</p>
           <p style={{ margin: "0 0 0.75rem", color: "var(--fg-muted)" }}>
@@ -782,7 +797,7 @@ export function BookVisitForm() {
       )}
 
       <div className="form-grid" style={{ marginBottom: "1.5rem" }}>
-        <div className="form-field full">
+        {!quote && <div className="form-field full">
           <label htmlFor="visit-type" className="form-label">How would you like to meet?</label>
           <select
             id="visit-type"
@@ -808,7 +823,7 @@ export function BookVisitForm() {
               </>
             )}
           </select>
-        </div>
+        </div>}
 
         <div className="form-field">
           <label htmlFor="visit-name" className="form-label">Full name *</label>
@@ -861,7 +876,7 @@ export function BookVisitForm() {
         </div>
 
         <div className="form-field">
-          <label htmlFor="visit-date" className="form-label">Preferred timing</label>
+          <label htmlFor="visit-date" className="form-label">{quote ? "Best time to reach you" : "Preferred timing"}</label>
           <input
             id="visit-date"
             className="form-input"
@@ -884,7 +899,7 @@ export function BookVisitForm() {
               const incoming = e.target.files ? Array.from(e.target.files) : [];
               setFiles(incoming);
               if (incoming.length > 0) {
-                trackEvent("upload_success", { form: "book-visit", count: incoming.length });
+                trackEvent("upload_success", { form: formName, count: incoming.length });
               }
             }}
           />
@@ -914,7 +929,7 @@ export function BookVisitForm() {
 
       <div className="honeypot-field" aria-hidden="true">
         <label htmlFor="visit-hp">Website</label>
-        <input id="visit-hp" tabIndex={-1} value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
+        <input id="visit-hp" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
       </div>
 
       {error && (
@@ -925,8 +940,10 @@ export function BookVisitForm() {
 
       <button type="submit" id="visit-submit-btn" className="btn btn-primary" disabled={submitting}>
         {submitting
-          ? "Submitting..."
-          : open
+          ? "Sending..."
+          : quote
+            ? "Request my quote"
+            : open
             ? "Request appointment"
             : visitType.toLowerCase().includes("preview")
               ? "Join preview list"
@@ -934,6 +951,11 @@ export function BookVisitForm() {
       </button>
     </form>
   );
+}
+
+/** Quote request from the studio: the visit form without the visit. */
+export function QuoteForm() {
+  return <BookVisitForm quote />;
 }
 
 /**
@@ -979,9 +1001,7 @@ export function TradeAccountForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const localErrors: Record<string, string[]> = {};
-    if (!name.trim()) localErrors.name = ["Enter your name."];
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) localErrors.email = ["Enter an email address we can reply to."];
+    const localErrors = checkContact(name, email);
     if (Object.keys(localErrors).length) {
       setFieldErrors(localErrors);
       setError("Check the highlighted fields.");
@@ -1009,20 +1029,14 @@ export function TradeAccountForm({
         utm: captureUtmParams(),
         website_url: honeypot,
       };
-      const fd = new FormData();
-      fd.append("payload", JSON.stringify(payload));
-      files.forEach((f) => fd.append("files", f));
-      const res = await fetch("/api/leads", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        if (data.fieldErrors) setFieldErrors(data.fieldErrors);
-        setError(data.error || "Please complete required fields.");
+      const outcome = await submitLead(payload, files);
+      if (!outcome.ok) {
+        setFieldErrors(outcome.fieldErrors ?? {});
+        setError(outcome.error);
         return;
       }
       trackEvent("form_submit", { form: mode, audience });
-      setConfirmed({ leadId: data.leadId, filesReceived: data.filesReceived });
-    } catch {
-      setError("Unable to send right now. Please try again.");
+      setConfirmed(outcome.receipt);
     } finally {
       setSubmitting(false);
     }
@@ -1127,7 +1141,7 @@ export function TradeAccountForm({
 
       <div className="honeypot-field" aria-hidden="true">
         <label htmlFor={`${mode}-hp`}>Website</label>
-        <input id={`${mode}-hp`} tabIndex={-1} value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
+        <input id={`${mode}-hp`} tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
       </div>
 
       {error && (

@@ -2441,6 +2441,32 @@ img.pp-hero-photo {
   outline-offset: 1px;
 }
 
+.cs-num[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+/* Two lines are always reserved, so a message never pushes the page while someone is tapping. */
+.cs-wall-note {
+  min-height: 2.8em;
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: #6f675e;
+}
+
+.cs-wall-note.is-outside {
+  color: var(--ink);
+}
+
+.cs-wall-note.is-error {
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.quote-page {
+  padding: clamp(1.5rem, 4vw, 4rem) 0 clamp(3.5rem, 8vw, 7rem);
+}
+
 /* Summary figures, drawn like a dimension table. */
 .cs-figures {
   display: grid;
@@ -2554,6 +2580,10 @@ img.pp-hero-photo {
     padding: 0 14px;
     font-size: 0.8125rem;
   }
+  /* Keep a focused box clear of the room pinned above it. */
+  .cs-num {
+    scroll-margin-top: calc(var(--header-h) + 46svh + 16px);
+  }
   .cs-panel {
     max-width: 640px;
     width: 100%;
@@ -2570,6 +2600,9 @@ img.pp-hero-photo {
   .cs-stage .concept-render-tag,
   .cs-views {
     background: rgba(255, 255, 255, 0.9);
+  }
+  .cs-num {
+    min-height: 44px;
   }
 }
 

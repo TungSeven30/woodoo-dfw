@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { LAYOUT_ORDER } from "../src/config/layouts";
 import type { CeilingHeightFt } from "../src/config/site";
-import { WALL_SPECS, checkPlan, planRoom, summarizePlan, type WallKey } from "../src/engine/kitchen-planner";
+import {
+  WALL_SPECS,
+  checkPlan,
+  parseWallEntry,
+  planRoom,
+  quotePlanText,
+  summarizePlan,
+  wallsOutOfRange,
+  type PlannedRoom,
+  type WallKey,
+} from "../src/engine/kitchen-planner";
 
 /**
  * Every layout, at every supported wall length in 1" steps (and the quarter-inch ends),
@@ -10,6 +20,19 @@ import { WALL_SPECS, checkPlan, planRoom, summarizePlan, type WallKey } from "..
  * beside them, and pendants hang only over an island.
  */
 const ceilings: CeilingHeightFt[] = [8, 9, 10];
+
+/** Total length of the runs along the floor. The parts of a plan must add up to exactly this. */
+const CORNER = 24.75;
+function floorRunIn(plan: PlannedRoom): number {
+  const w = plan.walls;
+  switch (plan.layoutId) {
+    case "l-shape": return w.back + (w.side - CORNER);
+    case "galley": return 2 * w.length;
+    case "island": return w.back + w.island;
+    case "u-shape": return w.back + 2 * (w.side - CORNER);
+    default: return w.back;
+  }
+}
 let plans = 0;
 const failures: string[] = [];
 
@@ -37,6 +60,16 @@ for (const layoutId of LAYOUT_ORDER) {
           const plan = planRoom(layoutId, walls, ceiling);
           issues = checkPlan(plan);
           const sched = summarizePlan(plan);
+          const t = plan.totals;
+          const parts = t.baseRunIn + t.tallRunIn + t.applianceRunIn + t.cornerRunIn;
+          if (Math.abs(parts - floorRunIn(plan)) > 0.02)
+            issues.push({ rule: "lengths-add-up", detail: `parts ${parts}" vs walls ${floorRunIn(plan)}"` });
+          const listed = plan.cabinets
+            .filter((c) => (c.yIn ?? 0) === 0 && !["counter_span", "tall", "linen_tower"].includes(c.type))
+            .reduce((a, c) => a + c.widthIn, 0);
+          if (Math.abs(listed - t.baseRunIn) > 0.02)
+            issues.push({ rule: "base-run", detail: `${t.baseRunIn}" but the list holds ${listed}"` });
+          if (quotePlanText(layoutId, walls, ceiling).length > 400) issues.push({ rule: "quote-text", detail: "over 400 characters" });
           const minCabs = layoutId === "vanity" ? 2 : 3;
           if (sched.cabinetCount < minCabs) issues.push({ rule: "schedule", detail: `fewer than ${minCabs} cabinets` });
           for (const c of plan.cabinets) {
@@ -62,3 +95,27 @@ if (failures.length) {
 }
 assert.equal(failures.length, 0, `${failures.length} planner failures`);
 console.log(`PASS: ${plans} planned rooms, no overlaps, hood centred over every range, pendants only over islands`);
+
+// Tape entries are read exactly or refused, never guessed.
+const good: Array<[string, string, number]> = [
+  ["12", "7.25", 151.25], ["12", "7 1/4", 151.25], ["12", "7¼", 151.25], ["10", "0", 120], ["10", "", 120],
+  ["", "151.25", 151.25], ["0", "138", 138], ["20", "0", 240], ["12", "7.13", 151.25], ["9", "11.75", 119.75],
+];
+for (const [ft, inch, want] of good) assert.deepEqual(parseWallEntry(ft, inch), { ok: true, inches: want }, `${ft} ft ${inch} in`);
+const bad: Array<[string, string]> = [
+  ["", ""], ["1412", "0"], ["12", "18"], ["12", "-6"], ["abc", ""], ["1", "0"], ["12", "1/0"], ["1e2", "0"], ["61", "0"],
+];
+for (const [ft, inch] of bad) assert.equal(parseWallEntry(ft, inch).ok, false, `${ft} ft ${inch} in should be refused`);
+
+// A 10 x 10 kitchen is kept as measured and reported as such.
+const small = { back: 120, side: 120 };
+assert.deepEqual(wallsOutOfRange("l-shape", small).map((o) => [o.measuredIn, o.drawnIn]), [[120, 138]]);
+const smallText = quotePlanText("l-shape", small, 9);
+assert.match(smallText, /Measured: back wall 10′ 0″, side wall 10′ 0″/);
+assert.match(smallText, /back wall drawn at 11′ 6″/);
+assert.equal(planRoom("l-shape", { back: 151.25, side: 112.5 }, 9).totals.baseRunIn, 124.25);
+for (const id of LAYOUT_ORDER) {
+  const huge = Object.fromEntries(WALL_SPECS[id].map((s) => [s.key, 719.75]));
+  assert.ok(quotePlanText(id, huge, 10).length <= 400, `${id} quote text fits`);
+}
+console.log("PASS: base, tall, appliance and corner lengths add up to the walls; measurements are kept or refused, never changed");

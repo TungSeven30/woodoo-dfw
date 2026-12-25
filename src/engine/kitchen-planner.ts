@@ -71,7 +71,60 @@ export function defaultWalls(layoutId: LayoutId): Record<WallKey, number> {
   return out;
 }
 
-/** Clamp to the supported range and round to the nearest 1/4". */
+/** Anything outside this is treated as a typing slip, not a wall (2 ft to 60 ft). */
+const PLAUSIBLE_MIN_IN = 24;
+const PLAUSIBLE_MAX_IN = 720;
+
+export type WallEntry = { ok: true; inches: number } | { ok: false; error: string };
+
+const FRACTION_CHARS: Record<string, string> = { "¼": " 1/4", "½": " 1/2", "¾": " 3/4" };
+
+/** "7", "7.25", "7 1/4", "7¼" or "1/2". Blank is null; anything else is NaN. */
+function parseNumber(raw: string): number | null {
+  const s = raw.replace(/[¼½¾]/g, (c) => FRACTION_CHARS[c]).replace(/["″'′]/g, "").trim();
+  if (!s) return null;
+  if (/^(\d+\.?\d*|\.\d+)$/.test(s)) return Number(s);
+  const m = /^(?:(\d+)\s+)?(\d+)\/(\d+)$/.exec(s);
+  if (!m || Number(m[3]) === 0) return NaN;
+  return Number(m[1] ?? 0) + Number(m[2]) / Number(m[3]);
+}
+
+/**
+ * Read a feet box and an inches box as one tape measurement, to the nearest 1/4". A wall may be
+ * typed in inches alone. Never guesses: a value that is not a plausible wall is an error.
+ */
+export function parseWallEntry(ftRaw: string, inRaw: string): WallEntry {
+  const ft = parseNumber(ftRaw);
+  const inch = parseNumber(inRaw);
+  if (ft === null && inch === null) return { ok: false, error: "Enter this wall’s length." };
+  if (Number.isNaN(ft) || Number.isNaN(inch)) return { ok: false, error: "Use numbers only, like 12 and 7.25." };
+  if (ft && inch !== null && inch >= 12) return { ok: false, error: "With feet filled in, inches go from 0 to 11¾." };
+  const total = Math.round(((ft ?? 0) * 12 + (inch ?? 0)) * 4) / 4;
+  if (total < PLAUSIBLE_MIN_IN || total > PLAUSIBLE_MAX_IN) {
+    return { ok: false, error: `${formatFeetInches(total)} doesn’t look like a wall. Check the feet and inches.` };
+  }
+  return { ok: true, inches: total };
+}
+
+export interface WallOutOfRange {
+  spec: WallSpec;
+  measuredIn: number;
+  drawnIn: number;
+}
+
+/** Walls the visitor measured that this layout can only draw at its nearest limit. */
+export function wallsOutOfRange(layoutId: LayoutId, measured: WallSizes): WallOutOfRange[] {
+  const drawn = resolveWalls(layoutId, measured);
+  return WALL_SPECS[layoutId].flatMap((spec) => {
+    const m = measured[spec.key];
+    return typeof m === "number" && m !== drawn[spec.key] ? [{ spec, measuredIn: m, drawnIn: drawn[spec.key] }] : [];
+  });
+}
+
+/**
+ * The lengths the 3D room is drawn at: clamped to the supported range, nearest 1/4". Keep the
+ * visitor's own measurement separately; `wallsOutOfRange` says where the two differ.
+ */
 export function resolveWalls(layoutId: LayoutId, walls?: WallSizes): Record<WallKey, number> {
   const out = {} as Record<WallKey, number>;
   for (const s of WALL_SPECS[layoutId]) {
@@ -287,7 +340,21 @@ export interface PlannedRoom {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   /** Room limits used by the collision check. Open sides are left at ±Infinity. */
   limits: { minX: number; maxX: number; minZ: number; maxZ: number };
-  totals: { baseRunIn: number; wallRunIn: number; tallCount: number; counterSqFt: number };
+  totals: PlanTotals;
+}
+
+export interface PlanTotals {
+  /** Base cabinets, their fillers and end panels. No appliance openings, no blind corners. */
+  baseRunIn: number;
+  wallRunIn: number;
+  tallCount: number;
+  tallRunIn: number;
+  /** Floor openings left for the refrigerator, range and dishwasher. */
+  applianceRunIn: number;
+  /** Blind corners: counter only, until a corner cabinet is chosen. */
+  cornerCount: number;
+  cornerRunIn: number;
+  counterSqFt: number;
 }
 
 const SKU: Record<string, string> = {
@@ -718,15 +785,28 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
   let baseRunIn = 0;
   let wallRunIn = 0;
   let tallCount = 0;
+  let tallRunIn = 0;
+  let applianceRunIn = 0;
+  let cornerCount = 0;
+  let cornerRunIn = 0;
   let counterSqIn = 0;
   for (const c of b.cabinets) {
     const isUpper = (c.yIn ?? 0) > 0;
-    if (c.type === "tall" || c.type === "linen_tower") tallCount++;
-    else if (isUpper) wallRunIn += c.widthIn;
-    else baseRunIn += c.widthIn;
+    if (c.type === "tall" || c.type === "linen_tower") {
+      tallCount++;
+      tallRunIn += c.widthIn;
+    } else if (isUpper) wallRunIn += c.widthIn;
+    else if (c.type !== "counter_span") baseRunIn += c.widthIn;
+    else if (c.skuPrefix === SKU.corner) {
+      cornerCount++;
+      cornerRunIn += c.widthIn;
+    } else applianceRunIn += c.widthIn; // the dishwasher, under its counter
     if (c.hasCounter) counterSqIn += c.widthIn * ((c.depthIn ?? BASE_D) + (c.counterOverhangIn ?? 1) + DOOR_T + (c.counterBackExtraIn ?? 0));
   }
-  for (const f of b.fixtures) if (f.kind === "range") baseRunIn += (f.widthIn ?? 30) + 0.125;
+  for (const f of b.fixtures) {
+    if (f.kind === "range") applianceRunIn += (f.widthIn ?? 30) + 0.125;
+    if (f.kind === "fridge") applianceRunIn += (f.widthIn ?? 36) + 0.25;
+  }
 
   return {
     layoutId,
@@ -747,6 +827,10 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
       baseRunIn: round(baseRunIn),
       wallRunIn: round(wallRunIn),
       tallCount,
+      tallRunIn: round(tallRunIn),
+      applianceRunIn: round(applianceRunIn),
+      cornerCount,
+      cornerRunIn: round(cornerRunIn),
       counterSqFt: Math.round((counterSqIn / 144) * 10) / 10,
     },
   };
@@ -1092,11 +1176,32 @@ export function wallsToParams(layoutId: LayoutId, walls: WallSizes): Record<stri
   return out;
 }
 
-export function wallsFromParams(layoutId: LayoutId, get: (k: string) => string | null): Record<WallKey, number> {
+export function measuredFromParams(layoutId: LayoutId, get: (k: string) => string | null): WallSizes {
   const raw: WallSizes = {};
   for (const s of WALL_SPECS[layoutId]) {
     const v = get(s.key);
-    if (v !== null && v !== "" && Number.isFinite(Number(v))) raw[s.key] = Number(v);
+    if (v === null) continue;
+    const entry = parseWallEntry("", v);
+    if (entry.ok) raw[s.key] = entry.inches;
   }
-  return resolveWalls(layoutId, raw);
+  return raw;
+}
+
+/**
+ * One line for the quote request: the visitor's own measurements first, then what the studio
+ * drew. Kept under the 400 characters the lead schema allows.
+ */
+export function quotePlanText(layoutId: LayoutId, measured: WallSizes, ceiling: CeilingHeightFt): string {
+  const plan = planRoom(layoutId, measured, ceiling);
+  const sched = summarizePlan(plan);
+  const walls = WALL_SPECS[layoutId]
+    .map((s) => `${s.label.toLowerCase()} ${formatFeetInches(measured[s.key] ?? plan.walls[s.key])}`)
+    .join(", ");
+  const t = plan.totals;
+  const corners = t.cornerCount ? `, ${t.cornerCount} corner${t.cornerCount > 1 ? "s" : ""} to spec` : "";
+  const counts = `${sched.cabinetCount + sched.stackedUpperCount} cabinets, ${formatFeetInches(t.baseRunIn)} of base cabinets and fillers${corners}`;
+  const off = wallsOutOfRange(layoutId, measured);
+  if (!off.length) return `Measured: ${walls}. Studio plan: ${counts}.`;
+  const drawn = off.map((o) => `${o.spec.label.toLowerCase()} drawn at ${formatFeetInches(o.drawnIn)}`).join(", ");
+  return `Measured: ${walls}. Outside the studio’s range: ${drawn}. Counts are for the drawn size, not the room: ${counts}.`;
 }

@@ -21,12 +21,16 @@ import { LAYOUT_ORDER, ROOM_LAYOUTS } from "@/config/layouts";
 import {
   WALL_SPECS,
   formatFeetInches,
+  measuredFromParams,
+  parseWallEntry,
   planRoom,
   resolveWalls,
   summarizePlan,
-  wallsFromParams,
+  wallsOutOfRange,
   wallsToParams,
   type WallKey,
+  type WallSizes,
+  type WallSpec,
 } from "@/engine/kitchen-planner";
 import { estimatePrice } from "@/config/pricing";
 import type { StudioCanvasHandle } from "./StudioCanvas";
@@ -93,9 +97,14 @@ export function ComposeStudio() {
   const [ceiling, setCeiling] = useState<CeilingHeightFt>(() =>
     parseCeiling(searchParams.get("ceiling"))
   );
-  const [walls, setWalls] = useState<Record<WallKey, number>>(() =>
-    wallsFromParams(parseLayout(searchParams.get("layout")), (k) => searchParams.get(k))
+  // What the visitor measured, exactly. `walls` is what the studio can draw of it.
+  const [measured, setMeasured] = useState<WallSizes>(() =>
+    measuredFromParams(parseLayout(searchParams.get("layout")), (k) => searchParams.get(k))
   );
+  const [wallErrors, setWallErrors] = useState<Partial<Record<WallKey, string>>>({});
+  const [shownErrors, setShownErrors] = useState<Partial<Record<WallKey, boolean>>>({});
+  const walls = useMemo(() => resolveWalls(layout, measured), [layout, measured]);
+  const outside = useMemo(() => wallsOutOfRange(layout, measured), [layout, measured]);
   const [view, setView] = useState<StudioViewMode>("perspective");
   const savedRaw = useSyncExternalStore(subscribeSaved, getSavedSnapshot, () => "[]");
   const saved = useMemo(() => parseSaved(savedRaw), [savedRaw]);
@@ -134,17 +143,28 @@ export function ComposeStudio() {
       collection,
       finish,
       ceiling: String(ceiling),
-      ...wallsToParams(layout, walls),
+      ...wallsToParams(layout, { ...walls, ...measured }),
     });
     return sp.toString();
-  }, [layout, collection, finish, ceiling, walls]);
+  }, [layout, collection, finish, ceiling, walls, measured]);
 
   // Keep browser URL cleanly in sync as user configures
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const nextUrl = `${window.location.pathname}?${shareQuery}`;
-    window.history.replaceState(null, "", nextUrl);
+    // Wait for a pause: Safari throws when the address changes too often, as a slider drag does.
+    const t = window.setTimeout(() => {
+      window.history.replaceState(null, "", `${window.location.pathname}?${shareQuery}`);
+    }, 250);
+    return () => window.clearTimeout(t);
   }, [shareQuery]);
+
+  /** Stops an action while a wall box holds something unreadable, and takes the visitor to it. */
+  const wallsReady = (): boolean => {
+    const bad = WALL_SPECS[layout].find((s) => wallErrors[s.key]);
+    if (!bad) return true;
+    setShownErrors((m) => ({ ...m, [bad.key]: true }));
+    document.getElementById(`compose-wall-${bad.key}-ft`)?.focus();
+    return false;
+  };
 
   const flash = (msg: string) => {
     setSavedToast(msg);
@@ -154,6 +174,7 @@ export function ComposeStudio() {
   const shareUrl = () => `${window.location.origin}/compose?${shareQuery}`;
 
   const handleShare = async () => {
+    if (!wallsReady()) return;
     const url = shareUrl();
     const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> };
     trackEvent("configurator_share", { layout, collection, finish, ceiling });
@@ -174,7 +195,8 @@ export function ComposeStudio() {
   };
 
   const handleSaveHere = () => {
-    const name = `${ROOM_LAYOUTS[layout].shortName}, ${WALL_SPECS[layout].map((w) => formatFeetInches(walls[w.key])).join(" × ")}`;
+    if (!wallsReady()) return;
+    const name = `${ROOM_LAYOUTS[layout].shortName}, ${WALL_SPECS[layout].map((w) => formatFeetInches(measured[w.key] ?? walls[w.key])).join(" × ")}`;
     const entry: SavedDesign = { name, query: shareQuery, finish, at: Date.now() };
     const next = [entry, ...saved.filter((d) => d.query !== shareQuery)].slice(0, 6);
     setSaved(next);
@@ -210,7 +232,7 @@ export function ComposeStudio() {
     }
   };
 
-  const quoteUrl = `/showroom?${shareQuery}&from=compose`;
+  const quoteUrl = `/quote?${shareQuery}&from=compose`;
   const tradeQuoteUrl = `/trade/send-a-plan?${shareQuery}&from=compose`;
 
   const dayLabel =
@@ -218,7 +240,8 @@ export function ComposeStudio() {
 
   const plan = useMemo(() => planRoom(layout, walls, ceiling), [layout, walls, ceiling]);
   const sched = useMemo(() => summarizePlan(plan), [plan]);
-  const estimate = estimatePrice(plan.totals);
+  // A price for a room the studio could not draw at its real size would be wrong.
+  const estimate = outside.length ? null : estimatePrice(plan.totals);
   const studioConfig = useMemo(
     () => ({ mode: "configurator" as const, layout, collection, finish, ceiling, view, timeOfDay, walls }),
     [layout, collection, finish, ceiling, view, timeOfDay, walls]
@@ -278,7 +301,8 @@ export function ComposeStudio() {
                 aria-pressed={layout === lid}
                 onClick={() => {
                   setLayout(lid);
-                  setWalls((w) => resolveWalls(lid, w));
+                  setWallErrors({});
+                  setShownErrors({});
                   announce(lid, collection, finish, ceiling);
                 }}
               >
@@ -297,12 +321,21 @@ export function ComposeStudio() {
             <WallInput
               key={`${layout}-${spec.key}`}
               id={`compose-wall-${spec.key}`}
-              label={spec.label}
-              hint={spec.hint}
-              min={spec.minIn}
-              max={spec.maxIn}
-              value={walls[spec.key]}
-              onChange={(v) => setWalls((w) => resolveWalls(layout, { ...w, [spec.key]: v }))}
+              spec={spec}
+              measured={measured[spec.key] ?? walls[spec.key]}
+              drawn={walls[spec.key]}
+              error={wallErrors[spec.key]}
+              showError={Boolean(shownErrors[spec.key])}
+              onMeasure={(v) => {
+                setMeasured((m) => ({ ...m, [spec.key]: v }));
+                setWallErrors((m) => ({ ...m, [spec.key]: undefined }));
+                setShownErrors((m) => ({ ...m, [spec.key]: false }));
+              }}
+              onError={(msg, keep) => {
+                setMeasured((m) => ({ ...m, [spec.key]: keep }));
+                setWallErrors((m) => ({ ...m, [spec.key]: msg }));
+              }}
+              onLeave={() => setShownErrors((m) => ({ ...m, [spec.key]: true }))}
             />
           ))}
           <p className="cs-note">
@@ -421,7 +454,7 @@ export function ComposeStudio() {
               <dd>{sched.cabinetCount + sched.stackedUpperCount}</dd>
             </div>
             <div>
-              <dt>Base run</dt>
+              <dt>Base cabinets</dt>
               <dd>{formatFeetInches(plan.totals.baseRunIn)}</dd>
             </div>
             <div>
@@ -429,6 +462,12 @@ export function ComposeStudio() {
               <dd>{plan.totals.wallRunIn > 0 ? formatFeetInches(plan.totals.wallRunIn) : `${plan.totals.counterSqFt} sq ft`}</dd>
             </div>
           </dl>
+
+          {outside.length > 0 && (
+            <p className="cs-note">
+              Counts are for the size drawn. We work out your {outside.map((o) => `${formatFeetInches(o.measuredIn)} ${o.spec.label.toLowerCase()}`).join(" and ")} by hand.
+            </p>
+          )}
 
           <div className="cs-estimate">
             <p className="cs-estimate-label">Estimate</p>
@@ -466,6 +505,12 @@ export function ComposeStudio() {
                   <span>3&quot; molding for {ceiling} ft</span>
                 </li>
               )}
+              {plan.totals.cornerCount > 0 && (
+                <li>
+                  <span className="cs-code">{plan.totals.cornerCount}× Corner</span>
+                  <span>Counter only here. Corner cabinet chosen with you, not in the count.</span>
+                </li>
+              )}
               {sched.appliances.map((a) => (
                 <li key={a}>
                   <span className="cs-code">Opening</span>
@@ -484,9 +529,10 @@ export function ComposeStudio() {
               href={quoteUrl}
               id="compose-get-quoted"
               className="btn btn-primary cs-btn"
-              onClick={() =>
-                trackEvent("cta_click", { cta: "compose-get-quoted", layout, collection, finish, ceiling })
-              }
+              onClick={(e) => {
+                if (!wallsReady()) return e.preventDefault();
+                trackEvent("cta_click", { cta: "compose-get-quoted", layout, collection, finish, ceiling });
+              }}
             >
               Get a quote for this {ROOM_LAYOUTS[layout].roomType === "bath" ? "bath" : "kitchen"}
             </Link>
@@ -494,9 +540,10 @@ export function ComposeStudio() {
               href={tradeQuoteUrl}
               id="compose-send-plan"
               className="btn cs-btn"
-              onClick={() =>
-                trackEvent("cta_click", { cta: "compose-send-plan", layout, collection, finish, ceiling })
-              }
+              onClick={(e) => {
+                if (!wallsReady()) return e.preventDefault();
+                trackEvent("cta_click", { cta: "compose-send-plan", layout, collection, finish, ceiling });
+              }}
             >
               Send it with a plan
             </Link>
@@ -619,74 +666,102 @@ function writeSaved(list: SavedDesign[]) {
   window.dispatchEvent(new Event(SAVED_EVENT));
 }
 
-/** One wall: a slider for quick sizing and feet + inches fields for an exact tape measurement. */
+/**
+ * One wall: a slider for quick sizing, and feet and inches boxes for a tape measurement. The
+ * boxes keep exactly what was typed. A length the studio cannot draw is kept and explained,
+ * never swapped for another number.
+ */
 function WallInput({
   id,
-  label,
-  hint,
-  min,
-  max,
-  value,
-  onChange,
+  spec,
+  measured,
+  drawn,
+  error,
+  showError,
+  onMeasure,
+  onError,
+  onLeave,
 }: {
   id: string;
-  label: string;
-  hint: string;
-  min: number;
-  max: number;
-  value: number;
-  onChange: (v: number) => void;
+  spec: WallSpec;
+  measured: number;
+  drawn: number;
+  error?: string;
+  showError: boolean;
+  onMeasure: (v: number) => void;
+  onError: (message: string, keep: number) => void;
+  onLeave: () => void;
 }) {
-  const ft = Math.floor(value / 12);
-  const inch = Math.round((value - ft * 12) * 4) / 4;
-  // While someone types, keep their text; otherwise show the current value.
+  // While someone edits, keep their text; otherwise show the measurement.
   const [draft, setDraft] = useState<{ ft: string; inch: string } | null>(null);
-  const ftText = draft?.ft ?? String(ft);
-  const inText = draft?.inch ?? String(inch);
-  const setFtText = (v: string) => setDraft({ ft: v, inch: inText });
-  const setInText = (v: string) => setDraft({ ft: ftText, inch: v });
-  const commit = (fRaw: string, iRaw: string) => {
-    setDraft(null);
-    const f = Number(fRaw);
-    const i = Number(iRaw);
-    if (!Number.isFinite(f) || !Number.isFinite(i)) return;
-    onChange(f * 12 + i);
+  const justFocused = useRef(false);
+  // The measurement before this edit. Unreadable text falls back to it, not to a half-typed number.
+  const before = useRef(measured);
+  const ft = Math.floor(measured / 12);
+  const text = draft ?? { ft: String(ft), inch: String(measured - ft * 12) };
+
+  const edit = (next: { ft: string; inch: string }) => {
+    if (!draft) before.current = measured;
+    setDraft(next);
+    const entry = parseWallEntry(next.ft, next.inch);
+    if (entry.ok) onMeasure(entry.inches);
+    else onError(entry.error, before.current);
   };
+  const finish = () => {
+    if (!error) setDraft(null);
+    onLeave();
+  };
+
+  const visibleError = showError ? error : undefined;
+  const range = `${formatFeetInches(spec.minIn)} to ${formatFeetInches(spec.maxIn)}`;
+  const outside = !error && measured !== drawn;
+
+  const box = (part: "ft" | "inch", name: string, suffix: string) => (
+    <input
+      id={`${id}-${suffix}`}
+      aria-label={`${spec.label}, ${name}`}
+      aria-invalid={Boolean(visibleError)}
+      aria-describedby={`${id}-note`}
+      className="cs-num"
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      value={text[part]}
+      onChange={(e) => edit({ ...text, [part]: e.target.value })}
+      // Tapping a box selects the old number, so typing replaces it. A second tap places the caret.
+      onFocus={(e) => {
+        justFocused.current = true;
+        e.currentTarget.select();
+      }}
+      onClick={(e) => {
+        if (justFocused.current) e.currentTarget.select();
+        justFocused.current = false;
+      }}
+      onKeyDown={(e) => {
+        justFocused.current = false;
+        if (e.key === "Enter") finish();
+      }}
+    />
+  );
+
   return (
     <div className="cs-wall">
       <div className="cs-row">
         <label className="cs-wall-label" htmlFor={`${id}-range`}>
-          {label} <span className="cs-q">{hint}</span>
+          {spec.label} <span className="cs-q">{spec.hint}</span>
         </label>
-        <span className="cs-wall-fields">
-          <input
-            id={`${id}-ft`}
-            aria-label={`${label}, feet`}
-            className="cs-num"
-            type="number"
-            inputMode="numeric"
-            min={Math.floor(min / 12)}
-            max={Math.floor(max / 12)}
-            value={ftText}
-            onChange={(e) => setFtText(e.target.value)}
-            onBlur={() => commit(ftText, inText)}
-            onKeyDown={(e) => e.key === "Enter" && commit(ftText, inText)}
-          />
+        <span
+          className="cs-wall-fields"
+          role="group"
+          aria-label={spec.label}
+          // Moving from feet to inches is still the same measurement.
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) finish();
+          }}
+        >
+          {box("ft", "feet", "ft")}
           <span aria-hidden="true">′</span>
-          <input
-            id={`${id}-in`}
-            aria-label={`${label}, inches`}
-            className="cs-num"
-            type="number"
-            inputMode="decimal"
-            min={0}
-            max={11.75}
-            step={0.25}
-            value={inText}
-            onChange={(e) => setInText(e.target.value)}
-            onBlur={() => commit(ftText, inText)}
-            onKeyDown={(e) => e.key === "Enter" && commit(ftText, inText)}
-          />
+          {box("inch", "inches", "in")}
           <span aria-hidden="true">″</span>
         </span>
       </div>
@@ -694,13 +769,27 @@ function WallInput({
         id={`${id}-range`}
         className="cs-range"
         type="range"
-        min={min}
-        max={max}
+        min={spec.minIn}
+        max={spec.maxIn}
         step={1}
-        value={Math.round(value)}
-        aria-valuetext={formatFeetInches(value)}
-        onChange={(e) => onChange(Number(e.target.value))}
+        value={Math.round(drawn)}
+        aria-valuetext={formatFeetInches(drawn)}
+        onChange={(e) => {
+          setDraft(null);
+          onMeasure(Number(e.target.value));
+        }}
       />
+      <p
+        id={`${id}-note`}
+        className={`cs-wall-note${visibleError ? " is-error" : outside ? " is-outside" : ""}`}
+        aria-live="polite"
+      >
+        {visibleError
+          ? visibleError
+          : outside
+            ? `This layout draws ${range}. You see ${formatFeetInches(drawn)}. Your quote keeps ${formatFeetInches(measured)}.`
+            : `This layout draws ${range}, to the nearest ¼″.`}
+      </p>
     </div>
   );
 }

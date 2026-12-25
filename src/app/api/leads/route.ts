@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   LeadSubmissionSchema,
   dispatchLead,
+  localInboxCounts,
   verifySpamToken,
 } from "@/lib/leads";
 
@@ -25,6 +26,7 @@ export async function POST(req: NextRequest) {
     const contentType = req.headers.get("content-type") || "";
     let payload: Record<string, unknown> = {};
     const savedFiles: Array<{ name: string; size: number; type: string }> = [];
+    const filesNotReceived: string[] = [];
 
     if (contentType.includes("multipart/form-data")) {
       const formData = await req.formData();
@@ -57,20 +59,25 @@ export async function POST(req: NextRequest) {
               { status: 400 }
             );
           }
-          await fs.mkdir(uploadDir, { recursive: true });
           const safeName = `${Date.now()}-${entry.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
           const buf = Buffer.from(await entry.arrayBuffer());
-          await fs.writeFile(path.join(uploadDir, safeName), buf);
-          savedFiles.push({
-            name: entry.name,
-            size: entry.size,
-            type: entry.type || ext,
-          });
+          // A file that cannot be kept must not sink the request, or be reported as received.
+          try {
+            if (!localInboxCounts()) throw new Error("no lasting file storage is configured");
+            await fs.mkdir(uploadDir, { recursive: true });
+            await fs.writeFile(path.join(uploadDir, safeName), buf);
+            savedFiles.push({
+              name: entry.name,
+              size: entry.size,
+              type: entry.type || ext,
+            });
+          } catch (err) {
+            console.error("[/api/leads] file not kept:", err);
+            filesNotReceived.push(entry.name);
+          }
         }
       }
-      if (savedFiles.length > 0) {
-        payload.files = savedFiles;
-      }
+      payload.files = savedFiles;
     } else {
       payload = (await req.json()) as Record<string, unknown>;
     }
@@ -88,13 +95,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Honeypot trap: silently accept without dispatching to CRM so bots do not retry
+    // Honeypot trap. Never answered with a receipt: browser autofill can fill this field for a person.
     if (parsed.data.website_url && parsed.data.website_url.trim().length > 0) {
-      return NextResponse.json({
-        ok: true,
-        leadId: "LD-FILTERED",
-        adapters: [],
-      });
+      return NextResponse.json(
+        { ok: false, code: "filtered", error: "Your request was not sent. Reload the page and fill it in again without autofill." },
+        { status: 400 }
+      );
     }
 
     const captchaValid = await verifySpamToken(parsed.data.captchaToken || "");
@@ -105,7 +111,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const stored = await dispatchLead(parsed.data);
+    const { lead: stored, delivered } = await dispatchLead(parsed.data, filesNotReceived);
+    if (!delivered) {
+      console.error(`[/api/leads] ${stored.id} not delivered: no configured channel accepted it`);
+      return NextResponse.json(
+        { ok: false, code: "not-delivered", error: "Your request did not reach our team." },
+        { status: 502 }
+      );
+    }
 
     return NextResponse.json(
       {
@@ -113,6 +126,7 @@ export async function POST(req: NextRequest) {
         leadId: stored.id,
         receivedAt: stored.receivedAt,
         filesReceived: stored.files.length,
+        filesNotReceived: stored.filesNotReceived,
         adapters: stored.adaptersDispatched,
       },
       { status: 201 }

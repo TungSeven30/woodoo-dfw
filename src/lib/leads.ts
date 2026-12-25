@@ -5,6 +5,7 @@ import path from "node:path";
 export const LeadFormTypeEnum = z.enum([
   "send-a-plan",
   "book-visit",
+  "quote-request",
   "preview-list",
   "trade-account",
   "referral-partner",
@@ -88,11 +89,31 @@ export interface StoredLead extends LeadSubmission {
   id: string;
   receivedAt: string;
   adaptersDispatched: string[];
+  /** Files the visitor chose that were not saved anywhere the team can open them. */
+  filesNotReceived: string[];
 }
+
+/** What actually happened to a lead. `delivered` is true only if a channel the team reads took it. */
+export interface DispatchResult {
+  lead: StoredLead;
+  delivered: boolean;
+}
+
+/**
+ * The local file inbox is a real destination in development. A production host has no lasting
+ * disk, so there it only counts when someone opts in (LEAD_LOCAL_INBOX=1, for offline audits).
+ */
+export function localInboxCounts(): boolean {
+  return process.env.NODE_ENV !== "production" || process.env.LEAD_LOCAL_INBOX === "1";
+}
+
+const SEND_TIMEOUT_MS = 10_000;
 
 export interface LeadAdapter {
   name: string;
   isConfigured: () => boolean;
+  /** Whether a successful send means the team can read the lead. Defaults to true. */
+  countsAsDelivery?: () => boolean;
   send: (lead: StoredLead) => Promise<void>;
 }
 
@@ -153,6 +174,7 @@ export const HubSpotAdapter: LeadAdapter = {
         finishPref: lead.finishPref,
         configuratorState: lead.configuratorState,
         files: lead.files,
+        filesNotReceived: lead.filesNotReceived,
         utm: lead.utm,
         sourcePage: lead.sourcePage,
         usedConfigurator: lead.usedConfigurator,
@@ -166,8 +188,10 @@ export const HubSpotAdapter: LeadAdapter = {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ properties }),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
-    if (!res.ok && res.status !== 409) {
+    // 409 means the contact already exists and this request was NOT saved to it.
+    if (!res.ok) {
       throw new Error(`HubSpot error ${res.status}`);
     }
   },
@@ -198,6 +222,7 @@ export const ResendEmailAdapter: LeadAdapter = {
       `Used Configurator: ${lead.usedConfigurator ? "Yes" : "No"}`,
       `Configurator: ${lead.configuratorState ? JSON.stringify(lead.configuratorState) : "-"}`,
       `Uploaded Files: ${lead.files.map((f) => `${f.name} (${Math.round(f.size / 1024)} KB)`).join(", ") || "-"}`,
+      `Files NOT received (ask the customer): ${lead.filesNotReceived.join(", ") || "-"}`,
       `Source Page: ${lead.sourcePage}`,
       `UTM: ${JSON.stringify(lead.utm)}`,
       `Notes: ${lead.notes || "-"}`,
@@ -210,6 +235,7 @@ export const ResendEmailAdapter: LeadAdapter = {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ from, to: [to], subject, text }),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(`Resend error ${res.status}`);
@@ -217,10 +243,11 @@ export const ResendEmailAdapter: LeadAdapter = {
   },
 };
 
-/** Adapter 3: Local Persistent NDJSON Inbox (always active for preview / audit / local inbox verification) */
+/** Adapter 3: Local NDJSON inbox, for development and offline audits. See `localInboxCounts`. */
 export const LocalInboxAdapter: LeadAdapter = {
   name: "local-inbox",
   isConfigured: () => true,
+  countsAsDelivery: localInboxCounts,
   async send(lead: StoredLead) {
     const dir = path.join(process.cwd(), ".leads");
     await fs.mkdir(dir, { recursive: true });
@@ -235,12 +262,14 @@ const ALL_ADAPTERS: LeadAdapter[] = [
   ResendEmailAdapter,
 ];
 
-export async function dispatchLead(input: LeadSubmission): Promise<StoredLead> {
+export async function dispatchLead(input: LeadSubmission, filesNotReceived: string[] = []): Promise<DispatchResult> {
+  let delivered = false;
   const lead: StoredLead = {
     ...input,
     id: `LD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
     receivedAt: new Date().toISOString(),
     adaptersDispatched: [],
+    filesNotReceived,
   };
 
   for (const adapter of ALL_ADAPTERS) {
@@ -248,9 +277,10 @@ export async function dispatchLead(input: LeadSubmission): Promise<StoredLead> {
     try {
       await adapter.send(lead);
       lead.adaptersDispatched.push(adapter.name);
+      if (adapter.countsAsDelivery?.() ?? true) delivered = true;
     } catch (err) {
       console.error(`[LeadAdapter:${adapter.name}] failed:`, err);
     }
   }
-  return lead;
+  return { lead, delivered };
 }

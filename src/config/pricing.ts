@@ -5,7 +5,8 @@
  * later). Until every rate below is set, the studio shows sizes only, never a dollar figure.
  * Set the rates in the Vercel project's environment variables, in US dollars:
  *
- *   NEXT_PUBLIC_PRICE_BASE_PER_FT   base cabinets, per linear foot (includes fillers)
+ *   NEXT_PUBLIC_PRICE_BASE_PER_FT   base cabinets, per linear foot (fillers and end panels
+ *                                   included; appliance openings and blind corners are not)
  *   NEXT_PUBLIC_PRICE_WALL_PER_FT   wall cabinets, per linear foot (stacked uppers included)
  *   NEXT_PUBLIC_PRICE_TALL_EACH     each tall pantry or linen tower
  *   NEXT_PUBLIC_PRICE_SPREAD        optional, ± share for the range shown (default 0.12)

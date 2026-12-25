@@ -46,6 +46,7 @@ Every provisional brand string, contact detail, feature flag, and cabinet dimens
 | `HUBSPOT_ACCESS_TOKEN` | *(unset)* | Enables `HubSpotAdapter` inside `POST /api/leads` |
 | `RESEND_API_KEY` | *(unset)* | Enables `ResendEmailAdapter` inside `POST /api/leads` |
 | `LEAD_INBOX_EMAIL` | *(unset)* | Recipient email for `ResendEmailAdapter` |
+| `LEAD_LOCAL_INBOX` | *(unset)* | `1` lets a production build count `.leads/inbox.ndjson` as delivery. For offline audits only; needed by the `verify:*` scripts |
 | `TURNSTILE_SECRET_KEY` / `HCAPTCHA_SECRET_KEY` | *(unset)* | Enforces server-side Turnstile or hCaptcha verification on `POST /api/leads` |
 
 All editable site copy lives in `src/config/content.ts`. All room layout floor plans live in `src/config/layouts.ts`.
