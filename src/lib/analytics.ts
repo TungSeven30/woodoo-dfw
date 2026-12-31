@@ -10,6 +10,7 @@ export type AnalyticsEventName =
   | "configurator_change"
   | "configurator_save"
   | "configurator_share"
+  | "configurator_photo"
   | "cta_click"
   | "form_start"
   | "form_submit"

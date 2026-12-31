@@ -12,6 +12,7 @@
     "verify:all": "node scripts/verify-all.mjs",
     "verify:lighthouse": "node scripts/run-lighthouse.mjs",
     "test:planner": "tsx scripts/test-planner.ts",
+    "test:studio": "tsx scripts/test-studio.ts",
     "test:leads": "tsx scripts/test-leads.ts"
   },
   "dependencies": {

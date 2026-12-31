@@ -48,7 +48,7 @@ export interface WallSpec {
 /** Which walls the visitor can measure for each layout, and the range the planner supports. */
 export const WALL_SPECS: Record<LayoutId, WallSpec[]> = {
   "l-shape": [
-    { key: "back", label: "Back wall", hint: "Corner to the open end", defaultIn: 144, minIn: 138, maxIn: 216 },
+    { key: "back", label: "Back wall", hint: "Corner to the open end", defaultIn: 144, minIn: 120, maxIn: 216 },
     { key: "side", label: "Side wall", hint: "Corner to the open end", defaultIn: 108, minIn: 90, maxIn: 168 },
   ],
   galley: [{ key: "length", label: "Run length", hint: "Wall to the open end", defaultIn: 144, minIn: 108, maxIn: 216 }],
@@ -64,6 +64,18 @@ export const WALL_SPECS: Record<LayoutId, WallSpec[]> = {
 };
 
 export type WallSizes = Partial<Record<WallKey, number>>;
+
+/** What the visitor changed by hand on top of the plan. Slot keys look like "LR.range2". */
+export interface PlanEdits {
+  /** Drawers or doors, per base cabinet. */
+  fronts?: Record<string, "drawer" | "door">;
+  /** Steps along the wall for an appliance, sink or pantry: +1 passes the next cabinet. */
+  moves?: Record<string, number>;
+  /** Range and hood width. */
+  rangeIn?: 30 | 36;
+  /** Stone runs down both ends of the island. */
+  waterfall?: boolean;
+}
 
 export function defaultWalls(layoutId: LayoutId): Record<WallKey, number> {
   const out = {} as Record<WallKey, number>;
@@ -178,6 +190,10 @@ interface Slot {
   absorb?: boolean;
   /** Second basin on a double vanity. */
   basin?: boolean;
+  /** Narrower width to fall back to on a short wall, before anything is dropped below it. */
+  small?: number;
+  /** Stable name for edits and selection. */
+  key?: string;
 }
 
 interface RunFrame {
@@ -219,15 +235,30 @@ const minWidth = (s: Slot) => (s.kind === "flex" || s.kind === "vdrawer" ? (s.mi
  * 3" steps as close to their preferred size as the wall allows, and give the remainder to
  * the scribe fillers. Throws when the wall cannot hold the required pieces.
  */
-function solveRun(slotsIn: Slot[], length: number, runId: string): SolvedSlot[] {
-  let slots = slotsIn.map((s) => ({ ...s }));
+function solveRun(slotsIn: Slot[], length: number, runId: string, edits?: PlanEdits): SolvedSlot[] {
+  let slots = slotsIn.map((s, i) => ({ ...s, key: `${runId}.${s.kind}${i}` }) as Slot);
   const sum = (arr: number[]) => arr.reduce((a, b) => a + b, 0);
 
   while (sum(slots.map(minWidth)) > length + 1e-6) {
     const candidates = slots.filter((s) => s.drop !== undefined).sort((a, b) => (b.drop ?? 0) - (a.drop ?? 0));
+    // Before the last optional cabinet goes, try the narrow version of a fixed piece (a 30" sink base).
+    const wide = slots.find((s) => s.small !== undefined && s.w !== s.small);
+    if (wide && (!candidates.length || (candidates[0].drop === 1 && sum(slots.map(minWidth)) - ((wide.w ?? 0) - (wide.small ?? 0)) <= length + 1e-6))) {
+      wide.w = wide.small;
+      continue;
+    }
     if (!candidates.length) throw new Error(`Run ${runId}: ${length}" cannot hold the required cabinets`);
     slots = slots.filter((s) => s !== candidates[0]);
   }
+
+  if (edits?.moves) slots = moveSlots(slots, edits.moves);
+  const asked = edits?.fronts;
+  if (asked) slots = slots.map((s) => (s.kind === "flex" && s.key && asked[s.key] ? { ...s, style: asked[s.key] } : s));
+  // Whatever stands beside the range keeps at least 15" of landing counter.
+  slots = slots.map((s, i) =>
+    s.kind === "flex" && (slots[i - 1]?.kind === "range" || slots[i + 1]?.kind === "range") ? { ...s, min: Math.max(15, s.min ?? 12) } : s
+  );
+  if (sum(slots.map(minWidth)) > length + 1e-6) throw new Error(`Run ${runId}: no room beside the range`);
 
   const isFlex = (s: Slot) => s.kind === "flex" || s.kind === "vdrawer";
   let widths = slots.map((s) => (isFlex(s) ? Math.min(s.max ?? 36, Math.max(minWidth(s), s.pref ?? 24)) : (s.w ?? 0)));
@@ -246,6 +277,7 @@ function solveRun(slotsIn: Slot[], length: number, runId: string): SolvedSlot[] 
   };
   shrink();
 
+  let added = 0;
   // Grow the narrowest flex cabinets until less than one step is left; add a cabinet if all are at maximum.
   for (let guard = 0; length - sum(widths) >= STEP - 1e-6 && guard < 400; guard++) {
     let best = -1;
@@ -268,7 +300,10 @@ function solveRun(slotsIn: Slot[], length: number, runId: string): SolvedSlot[] 
     if (gi < 0) gi = slots.map((s, i) => (isFlex(s) ? i : -1)).filter((i) => i >= 0).pop() ?? -1;
     if (gi < 0) break;
     const addW = minWidth(slots[gi]);
-    const add: Slot = { ...slots[gi], drop: undefined, grow: false, pref: addW };
+    added += 1;
+    const add: Slot = { ...slots[gi], drop: undefined, grow: false, pref: addW, key: `${slots[gi].key}+${added}` };
+    const front = add.key ? asked?.[add.key] : undefined;
+    if (front) add.style = front;
     slots = [...slots.slice(0, gi + 1), add, ...slots.slice(gi + 1)];
     widths = [...widths.slice(0, gi + 1), addW, ...widths.slice(gi + 1)];
     shrink();
@@ -291,6 +326,33 @@ function solveRun(slotsIn: Slot[], length: number, runId: string): SolvedSlot[] 
     at += widths[i];
     return out;
   });
+}
+
+/** Pieces a visitor can slide along the wall. The dishwasher always travels with its sink. */
+const MOVABLE = new Set<SlotKind>(["range", "sink", "fridge", "tall"]);
+/** Pieces that hold their place at the ends of a run. */
+const ANCHORED = new Set<SlotKind>(["filler", "corner", "end"]);
+
+function moveSlots(slotsIn: Slot[], moves: Record<string, number>): Slot[] {
+  // Treat the sink and its dishwasher as one piece.
+  const units: Slot[][] = [];
+  for (const s of slotsIn) {
+    const last = units[units.length - 1];
+    if (s.kind === "dw" && last?.some((x) => x.kind === "sink")) last.push(s);
+    else units.push([s]);
+  }
+  for (const [key, steps] of Object.entries(moves)) {
+    let i = units.findIndex((u) => u.some((s) => s.key === key));
+    if (i < 0 || !MOVABLE.has(units[i][0].kind)) continue;
+    const dir = steps > 0 ? 1 : -1;
+    for (let n = 0; n < Math.min(8, Math.abs(steps)); n++) {
+      const j = i + dir;
+      if (j < 0 || j >= units.length || ANCHORED.has(units[j][0].kind)) break;
+      [units[i], units[j]] = [units[j], units[i]];
+      i = j;
+    }
+  }
+  return units.flat();
 }
 
 /* ------------------------------------------------------------------ plan */
@@ -354,6 +416,8 @@ export interface PlanTotals {
   /** Blind corners: counter only, until a corner cabinet is chosen. */
   cornerCount: number;
   cornerRunIn: number;
+  /** Stone waterfall ends on an island. Not cabinetry. */
+  stoneRunIn: number;
   counterSqFt: number;
 }
 
@@ -389,7 +453,10 @@ class PlanBuilder {
   lightStrips: StripPlacement[] = [];
   floorShadows: StripPlacement[] = [];
   private n = 0;
-  constructor(readonly ceiling: CeilingHeightFt) {}
+  constructor(
+    readonly ceiling: CeilingHeightFt,
+    readonly edits: PlanEdits = {}
+  ) {}
 
   id(prefix: string) {
     this.n += 1;
@@ -398,7 +465,7 @@ class PlanBuilder {
 
   /** Lay out one run of slots along a wall (or as an island). */
   run(frame: RunFrame, slots: Slot[]) {
-    const solved = solveRun(slots, frame.length, frame.id);
+    const solved = solveRun(slots, frame.length, frame.id, this.edits);
     const rot = rotFromNormal(frame.nx, frame.nz);
     const depth = frame.depth ?? BASE_D;
     const at = (along: number, out: number) => ({
@@ -443,6 +510,8 @@ class PlanBuilder {
         id: this.id(frame.id + "-U"),
         skuPrefix: isFiller ? `${SKU.filler}${Math.round(s.width)}` : `${SKU.wall}${Math.round(s.width)}`,
         type: isFiller ? "filler" : "wall",
+        slot: s.slot.key,
+        run: frame.id,
         widthIn: round(s.width),
         xIn: c.x,
         yIn: WALL_Y,
@@ -467,6 +536,8 @@ class PlanBuilder {
       const push = (c: Omit<CabinetPlacement, "id" | "xIn" | "zIn" | "rotYDeg">) =>
         this.cabinets.push({
           id: this.id(frame.id + "-"),
+          slot: s.slot.key,
+          run: frame.id,
           xIn: base.x,
           zIn: base.z,
           rotYDeg: rot,
@@ -490,13 +561,13 @@ class PlanBuilder {
         addUpper(s, "wall");
       } else if (k === "sink") {
         push({ skuPrefix: `${SKU.sink}${Math.round(w)}`, type: "sink_base", widthIn: round(w), doors: 2, hasCounter: true, counterBackExtraIn: frame.island ? 12 : undefined });
-        this.fixtures.push({ kind: "sink", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: 30 });
+        this.fixtures.push({ slot: s.slot.key, kind: "sink", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: w >= 36 ? 30 : 24 });
         baseRun += w;
         extendSplash(s.start, s.start + w);
         addUpper(s, "wall");
       } else if (k === "dw") {
         push({ skuPrefix: SKU.dw, type: "counter_span", widthIn: round(w), hasCounter: true, counterBackExtraIn: frame.island ? 12 : undefined });
-        this.fixtures.push({ kind: "dishwasher", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: round(w - 0.375) });
+        this.fixtures.push({ slot: s.slot.key, kind: "dishwasher", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: round(w - 0.375) });
         baseRun += w;
         extendSplash(s.start, s.start + w);
         addUpper(s, "wall");
@@ -511,7 +582,7 @@ class PlanBuilder {
         extendSplash(s.start, s.start + w);
         addUpper(s, "wall", { doors: 1 });
       } else if (k === "end") {
-        push({ skuPrefix: SKU.end, type: "end_panel", widthIn: round(w), hasCounter: true, counterBackExtraIn: frame.island ? 12 : undefined });
+        push({ skuPrefix: SKU.end, stone: Boolean(frame.island && this.edits.waterfall), type: "end_panel", widthIn: round(w), hasCounter: true, counterBackExtraIn: frame.island ? 12 : undefined });
         baseRun += w;
       } else if (k === "tall") {
         flushSplash();
@@ -520,12 +591,14 @@ class PlanBuilder {
       } else if (k === "fridge") {
         flushSplash();
         flushUppers();
-        this.fixtures.push({ kind: "fridge", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: round(w - 0.25) });
+        this.fixtures.push({ slot: s.slot.key, kind: "fridge", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: round(w - 0.25) });
         if (frame.uppers) {
           const y = 72;
           const c = at(mid, BASE_D / 2);
           this.cabinets.push({
             id: this.id(frame.id + "-R"),
+            slot: s.slot.key,
+            run: frame.id,
             skuPrefix: `${SKU.fridgeWall}${Math.round(w)}`,
             type: "wall",
             widthIn: round(w),
@@ -541,8 +614,8 @@ class PlanBuilder {
         }
       } else if (k === "range") {
         flushUppers();
-        this.fixtures.push({ kind: "range", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: round(w - 0.125) });
-        this.fixtures.push({ kind: "hood", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: round(w) });
+        this.fixtures.push({ slot: s.slot.key, kind: "range", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: round(w - 0.125) });
+        this.fixtures.push({ slot: s.slot.key, kind: "hood", xIn: back.x, zIn: back.z, rotYDeg: rot, widthIn: round(w) });
         extendSplash(s.start, s.start + w);
       } else if (k === "vanity") {
         push({ skuPrefix: `${SKU.vanity}${Math.round(w)}`, type: "vanity", widthIn: round(w), depthIn: depth, doors: 2, hasCounter: true });
@@ -577,9 +650,9 @@ function wallPlane(x1: number, z1: number, x2: number, z2: number, rot: number):
 }
 
 /** Plan a room for the given layout, wall lengths and ceiling. */
-export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, ceiling: CeilingHeightFt): PlannedRoom {
+export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, ceiling: CeilingHeightFt, edits: PlanEdits = {}): PlannedRoom {
   const walls = resolveWalls(layoutId, wallsIn);
-  const b = new PlanBuilder(ceiling);
+  const b = new PlanBuilder(ceiling, edits);
   const Z0 = BACK_WALL_Z;
   const ceilingIn = DIMS.ceilingHeightsIn[ceiling];
   const planes: WallPlane[] = [];
@@ -599,7 +672,7 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
         { kind: "tall", w: 30, drop: 2 },
         { kind: "fridge", w: 36 },
         flex(24, { drop: 1, grow: true }),
-        { kind: "sink", w: 36 },
+        { kind: "sink", w: 36, small: 30 },
         { kind: "dw", w: 24 },
         flex(18, { style: "door", min: 12, drop: 3 }),
         { kind: "filler", w: 3, absorb: true },
@@ -611,7 +684,7 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
       [
         { kind: "filler", w: 3, absorb: true },
         flex(18, { min: 15 }),
-        { kind: "range", w: 30 },
+        { kind: "range", w: edits.rangeIn ?? 30 },
         flex(30, { min: 15 }),
         flex(24, { style: "door", drop: 1, grow: true }),
       ]
@@ -631,7 +704,7 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
         { kind: "filler", w: 3, absorb: true },
         flex(30, { drop: 2 }),
         flex(18, { min: 15 }),
-        { kind: "range", w: 30 },
+        { kind: "range", w: edits.rangeIn ?? 30 },
         flex(18, { min: 15 }),
         flex(30, { style: "door", drop: 1, grow: true }),
       ]
@@ -643,7 +716,7 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
         { kind: "tall", w: 24, drop: 3 },
         { kind: "fridge", w: 36 },
         flex(24, { drop: 2, grow: true }),
-        { kind: "sink", w: 36 },
+        { kind: "sink", w: 36, small: 30 },
         { kind: "dw", w: 24 },
         flex(18, { style: "door", min: 9, drop: 1 }),
       ]
@@ -664,7 +737,7 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
         { kind: "fridge", w: 36 },
         flex(30, { drop: 2 }),
         flex(18, { min: 15 }),
-        { kind: "range", w: 36 },
+        { kind: "range", w: edits.rangeIn ?? 36 },
         flex(18, { min: 15 }),
         flex(30, { drop: 1, grow: true }),
         { kind: "tall", w: 30, drop: 4 },
@@ -679,7 +752,7 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
       [
         { kind: "end", w: 1.5 },
         flex(24, { drop: 2 }),
-        { kind: "sink", w: 36 },
+        { kind: "sink", w: 36, small: 30 },
         { kind: "dw", w: 24 },
         flex(18, { drop: 1, grow: true }),
         { kind: "end", w: 1.5 },
@@ -712,7 +785,7 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
         { kind: "corner", w: BASE_FACE },
         { kind: "filler", w: 3, absorb: true },
         flex(18, { drop: 1, grow: true }),
-        { kind: "sink", w: 36 },
+        { kind: "sink", w: 36, small: 30 },
         { kind: "dw", w: 24 },
         flex(18, { drop: 2 }),
         { kind: "filler", w: 3, absorb: true },
@@ -734,7 +807,7 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
       [
         { kind: "filler", w: 3, absorb: true },
         flex(18, { min: 15 }),
-        { kind: "range", w: 30 },
+        { kind: "range", w: edits.rangeIn ?? 30 },
         flex(18, { min: 15 }),
         flex(24, { style: "door", drop: 1, grow: true }),
       ]
@@ -790,9 +863,11 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
   let cornerCount = 0;
   let cornerRunIn = 0;
   let counterSqIn = 0;
+  let stoneRunIn = 0;
   for (const c of b.cabinets) {
     const isUpper = (c.yIn ?? 0) > 0;
-    if (c.type === "tall" || c.type === "linen_tower") {
+    if (c.stone) stoneRunIn += c.widthIn;
+    else if (c.type === "tall" || c.type === "linen_tower") {
       tallCount++;
       tallRunIn += c.widthIn;
     } else if (isUpper) wallRunIn += c.widthIn;
@@ -831,9 +906,53 @@ export function planRoom(layoutId: LayoutId, wallsIn: WallSizes | undefined, cei
       applianceRunIn: round(applianceRunIn),
       cornerCount,
       cornerRunIn: round(cornerRunIn),
+      stoneRunIn: round(stoneRunIn),
       counterSqFt: Math.round((counterSqIn / 144) * 10) / 10,
     },
   };
+}
+
+/**
+ * The same plan with the visitor's edits, or without the ones that no longer fit. A shorter wall
+ * or a new layout can make a move impossible; the room must still draw.
+ */
+export function planWithEdits(layoutId: LayoutId, walls: WallSizes | undefined, ceiling: CeilingHeightFt, edits: PlanEdits): { plan: PlannedRoom; dropped: boolean } {
+  const tries: PlanEdits[] = [edits, { ...edits, moves: undefined }, { ...edits, moves: undefined, rangeIn: undefined }];
+  for (const [i, e] of tries.entries()) {
+    try {
+      const plan = planRoom(layoutId, walls, ceiling, e);
+      if (!checkPlan(plan).length) return { plan, dropped: i > 0 };
+    } catch {
+      // try again with fewer edits
+    }
+  }
+  return { plan: planRoom(layoutId, walls, ceiling), dropped: true };
+}
+
+/** Edits that slide one piece a step along its wall, or null when the result would not be buildable. */
+export function tryMove(layoutId: LayoutId, walls: WallSizes | undefined, ceiling: CeilingHeightFt, edits: PlanEdits, slot: string, dir: -1 | 1): PlanEdits | null {
+  const at = (e: PlanEdits) => {
+    const p = planRoom(layoutId, walls, ceiling, e);
+    const f = p.fixtures.find((x) => x.slot === slot) ?? p.cabinets.find((x) => x.slot === slot);
+    return { p, pos: f ? `${f.xIn},${f.zIn}` : "" };
+  };
+  try {
+    const now = at(edits).pos;
+    for (let n = 1; n <= 4; n++) {
+      const moves = { ...edits.moves, [slot]: (edits.moves?.[slot] ?? 0) + dir * n };
+      if (moves[slot] === 0) delete moves[slot];
+      const next = { ...edits, moves };
+      try {
+        const { p, pos } = at(next);
+        if (pos !== now && !checkPlan(p).length) return next;
+      } catch {
+        // this spot does not fit; look one further
+      }
+    }
+  } catch {
+    // the current plan itself does not hold: nothing to offer
+  }
+  return null;
 }
 
 /**
@@ -923,7 +1042,7 @@ export function fixtureExtents(f: FixturePlacement, ceilingIn: number) {
     case "dishwasher":
       return { x0: -w / 2, x1: w / 2, y0: 0.25, y1: 34.25, z0: 0.5, z1: 27.5 };
     case "sink":
-      return { x0: -15.5, x1: 15.5, y0: COUNTER_TOP, y1: COUNTER_TOP + 17, z0: 2, z1: 22 };
+      return { x0: -w / 2 - 0.5, x1: w / 2 + 0.5, y0: COUNTER_TOP, y1: COUNTER_TOP + 17, z0: 2, z1: 22 };
     case "vessel-basin":
       return { x0: -10, x1: 10, y0: COUNTER_TOP, y1: COUNTER_TOP + 13, z0: 1.5, z1: 18 };
     case "mirror":
@@ -1036,7 +1155,8 @@ export function checkPlan(plan: PlannedRoom): PlanIssue[] {
     }
   }
   for (const s of plan.fixtures.filter((f) => f.kind === "sink")) {
-    const run = Math.max(counterBeside(plan, s, -1, 18), counterBeside(plan, s, 1, 18));
+    const half = (s.widthIn ?? 30) / 2 + 3; // the sink base is 6" wider than its bowl
+    const run = Math.max(counterBeside(plan, s, -1, half), counterBeside(plan, s, 1, half));
     if (run < 18 - tol) issues.push({ rule: "sink-landing", detail: `sink has only ${run}" of counter beside it` });
   }
   for (const p of plan.pendants) {
@@ -1135,7 +1255,7 @@ export function summarizePlan(plan: PlannedRoom): LayoutScheduleSummary {
     else grouped.set(key, { ...item, quantity: 1 });
   };
   for (const c of plan.cabinets) {
-    if (c.type === "counter_span") continue;
+    if (c.type === "counter_span" || c.stone) continue;
     const h = c.type === "wall" && c.stackable ? ws.mainWallIn : cabinetHeightIn(c, plan.ceiling);
     const d = c.depthIn ?? (c.type === "wall" ? WALL_D : BASE_D);
     const role = c.skuPrefix.startsWith("WR") ? "Wall cabinet over fridge" : ROLE_LABELS[c.type];
@@ -1191,8 +1311,8 @@ export function measuredFromParams(layoutId: LayoutId, get: (k: string) => strin
  * One line for the quote request: the visitor's own measurements first, then what the studio
  * drew. Kept under the 400 characters the lead schema allows.
  */
-export function quotePlanText(layoutId: LayoutId, measured: WallSizes, ceiling: CeilingHeightFt): string {
-  const plan = planRoom(layoutId, measured, ceiling);
+export function quotePlanText(layoutId: LayoutId, measured: WallSizes, ceiling: CeilingHeightFt, edits: PlanEdits = {}): string {
+  const { plan } = planWithEdits(layoutId, measured, ceiling, edits);
   const sched = summarizePlan(plan);
   const walls = WALL_SPECS[layoutId]
     .map((s) => `${s.label.toLowerCase()} ${formatFeetInches(measured[s.key] ?? plan.walls[s.key])}`)

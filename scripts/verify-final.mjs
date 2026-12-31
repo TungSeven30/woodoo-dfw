@@ -183,13 +183,15 @@ async function main() {
 
     console.log("  4a. Loading /compose...");
     await e2e.goto(`${BASE_URL}/compose?utm_source=qa&utm_campaign=launch`, { waitUntil: "load" });
-    await e2e.waitForSelector("#compose-layout-galley", { timeout: 15000 });
+    await e2e.waitForSelector("#cs-tab-room", { timeout: 15000 });
     await e2e.waitForTimeout(900);
     // Use DOM click dispatch to avoid SwiftShader continuous rAF starving Playwright actionability retries
+    await e2e.click("#cs-tab-room");
     await e2e.evaluate(() => {
       document.getElementById("compose-layout-galley")?.click();
     });
     await e2e.waitForTimeout(250);
+    await e2e.click("#cs-tab-cabinets");
     await e2e.evaluate(() => {
       document.getElementById("compose-collection-slim-shaker")?.click();
     });
@@ -198,10 +200,12 @@ async function main() {
       document.getElementById("compose-finish-iron-black")?.click();
     });
     await e2e.waitForTimeout(250);
+    await e2e.click("#cs-tab-room");
     await e2e.evaluate(() => {
       document.getElementById("compose-ceiling-10")?.click();
     });
     await e2e.waitForTimeout(250);
+    await e2e.click("#cs-tab-yours");
     await e2e.evaluate(() => {
       document.getElementById("compose-save-btn")?.click();
     });
@@ -211,7 +215,7 @@ async function main() {
     console.log("  4b. Shared URL saved:", sharedUrl);
 
     await e2e.goto(sharedUrl, { waitUntil: "load" });
-    await e2e.waitForSelector("#compose-layout-galley", { timeout: 15000 });
+    await e2e.waitForSelector("#cs-tab-room", { timeout: 15000 });
     await e2e.waitForTimeout(2200); // let 3D Galley Iron Black render cleanly
     const galleyPressed = await e2e.getAttribute("#compose-layout-galley", "aria-pressed");
     const slimPressed = await e2e.getAttribute("#compose-collection-slim-shaker", "aria-pressed");

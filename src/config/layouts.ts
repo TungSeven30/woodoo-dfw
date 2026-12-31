@@ -15,6 +15,11 @@ export type CabinetType =
 
 export interface CabinetPlacement {
   id: string;
+  /** The planner slot and run this came from, for selection and edits. */
+  slot?: string;
+  run?: string;
+  /** Drawn in the counter stone, not in the door finish (island waterfall). */
+  stone?: boolean;
   skuPrefix: string;
   type: CabinetType;
   widthIn: number;
@@ -57,6 +62,7 @@ export type FixtureKind =
  */
 export interface FixturePlacement {
   kind: FixtureKind;
+  slot?: string;
   xIn: number;
   zIn: number;
   /** Same convention as cabinets: 0 faces +Z, 90 faces +X, -90 faces -X, 180 faces -Z. */
@@ -86,7 +92,7 @@ export const ROOM_LAYOUTS: Record<LayoutId, RoomLayoutSpec> = {
     shortName: "L-Shape",
     roomType: "kitchen",
     description:
-      "Two walls. A tall pantry, wide drawers, and wall cabinets stacked to the ceiling.",
+      "Two walls that meet in a corner. From 10 × 10 ft up.",
     defaultCollection: "traditional-shaker",
     defaultFinish: "premium-oak",
     defaultCeiling: 9,

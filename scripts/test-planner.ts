@@ -6,9 +6,12 @@ import {
   checkPlan,
   parseWallEntry,
   planRoom,
+  planWithEdits,
   quotePlanText,
   summarizePlan,
+  tryMove,
   wallsOutOfRange,
+  type PlanEdits,
   type PlannedRoom,
   type WallKey,
 } from "../src/engine/kitchen-planner";
@@ -61,7 +64,7 @@ for (const layoutId of LAYOUT_ORDER) {
           issues = checkPlan(plan);
           const sched = summarizePlan(plan);
           const t = plan.totals;
-          const parts = t.baseRunIn + t.tallRunIn + t.applianceRunIn + t.cornerRunIn;
+          const parts = t.baseRunIn + t.tallRunIn + t.applianceRunIn + t.cornerRunIn + t.stoneRunIn;
           if (Math.abs(parts - floorRunIn(plan)) > 0.02)
             issues.push({ rule: "lengths-add-up", detail: `parts ${parts}" vs walls ${floorRunIn(plan)}"` });
           const listed = plan.cabinets
@@ -107,15 +110,56 @@ const bad: Array<[string, string]> = [
 ];
 for (const [ft, inch] of bad) assert.equal(parseWallEntry(ft, inch).ok, false, `${ft} ft ${inch} in should be refused`);
 
-// A 10 x 10 kitchen is kept as measured and reported as such.
-const small = { back: 120, side: 120 };
-assert.deepEqual(wallsOutOfRange("l-shape", small).map((o) => [o.measuredIn, o.drawnIn]), [[120, 138]]);
+// A 10 x 10 kitchen draws at its real size, with a 30" sink base.
+assert.deepEqual(wallsOutOfRange("l-shape", { back: 120, side: 120 }), []);
+assert.ok(planRoom("l-shape", { back: 120, side: 120 }, 9).cabinets.some((c) => c.skuPrefix === "SB30"));
+// A wall below the range is kept as measured and reported as such.
+const small = { back: 114, side: 120 };
+assert.deepEqual(wallsOutOfRange("l-shape", small).map((o) => [o.measuredIn, o.drawnIn]), [[114, 120]]);
 const smallText = quotePlanText("l-shape", small, 9);
-assert.match(smallText, /Measured: back wall 10′ 0″, side wall 10′ 0″/);
-assert.match(smallText, /back wall drawn at 11′ 6″/);
+assert.match(smallText, /Measured: back wall 9′ 6″, side wall 10′ 0″/);
+assert.match(smallText, /back wall drawn at 10′ 0″/);
 assert.equal(planRoom("l-shape", { back: 151.25, side: 112.5 }, 9).totals.baseRunIn, 124.25);
 for (const id of LAYOUT_ORDER) {
   const huge = Object.fromEntries(WALL_SPECS[id].map((s) => [s.key, 719.75]));
   assert.ok(quotePlanText(id, huge, 10).length <= 400, `${id} quote text fits`);
 }
 console.log("PASS: base, tall, appliance and corner lengths add up to the walls; measurements are kept or refused, never changed");
+
+// Edits: every offered move gives a buildable room, and a plan never fails because of old edits.
+let moved = 0;
+for (const layoutId of LAYOUT_ORDER) {
+  const specs = WALL_SPECS[layoutId];
+  for (const f of [0, 0.2, 0.45, 0.7, 1]) {
+    const walls = Object.fromEntries(specs.map((s) => [s.key, Math.round(s.minIn + (s.maxIn - s.minIn) * f)]));
+    for (const rangeIn of [30, 36] as const) {
+      for (const waterfall of [false, true]) {
+        const start = planWithEdits(layoutId, walls, 9, { rangeIn, waterfall });
+        assert.equal(checkPlan(start.plan).length, 0);
+        const slots = new Set([...start.plan.fixtures, ...start.plan.cabinets].map((x) => x.slot).filter((k): k is string => /\.(range|sink|fridge|tall)/.test(k ?? "")));
+        for (const slot of slots) {
+          for (const dir of [-1, 1] as const) {
+            let e: PlanEdits = start.dropped ? { waterfall } : { rangeIn, waterfall };
+            for (let n = 0; n < 3; n++) {
+              const next = tryMove(layoutId, walls, 9, e, slot, dir);
+              if (!next) break;
+              const { plan, dropped } = planWithEdits(layoutId, walls, 9, next);
+              assert.ok(!dropped, `${layoutId} ${slot} offered a move that does not hold`);
+              const t = plan.totals;
+              assert.ok(Math.abs(t.baseRunIn + t.tallRunIn + t.applianceRunIn + t.cornerRunIn + t.stoneRunIn - floorRunIn(plan)) < 0.02);
+              // The same edits on every other wall length must still draw a clean room.
+              for (const g of [0, 0.5, 1]) {
+                const w2 = Object.fromEntries(specs.map((s) => [s.key, Math.round(s.minIn + (s.maxIn - s.minIn) * g)]));
+                assert.equal(checkPlan(planWithEdits(layoutId, w2, 9, next).plan).length, 0);
+              }
+              e = next;
+              moved++;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+assert.ok(moved > 100);
+console.log(`PASS: ${moved} moves along the wall, all buildable, and safe to carry to other wall lengths`);

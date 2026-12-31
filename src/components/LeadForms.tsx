@@ -14,9 +14,8 @@ import {
   isShowroomOpen,
 } from "@/config/site";
 import { ROOM_LAYOUTS } from "@/config/layouts";
-import { measuredFromParams, quotePlanText } from "@/engine/kitchen-planner";
+import { designFromParams, designQuoteText } from "@/studio/design";
 import { checkContact, submitLead, type LeadReceipt } from "@/lib/submit-lead";
-import type { CeilingHeightFt, LayoutId } from "@/config/site";
 import {
   captureUtmParams,
   hasUsedConfigurator,
@@ -140,13 +139,8 @@ function useAttachedConfig() {
     const finish = sp.get("finish");
     const ceiling = sp.get("ceiling");
     if (!layout && !collection && !finish) return null;
-    // Measured walls and the planned cabinet count, so the team sees the same list the visitor saw.
-    let plan: string | undefined;
-    if (layout && layout in ROOM_LAYOUTS) {
-      const lid = layout as LayoutId;
-      const ceil = (["8", "9", "10"].includes(ceiling ?? "") ? Number(ceiling) : 9) as CeilingHeightFt;
-      plan = quotePlanText(lid, measuredFromParams(lid, (k) => sp.get(k)), ceil);
-    }
+    // The same kitchen the visitor saw: walls, cabinet count, finishes and their own changes.
+    const plan = layout && layout in ROOM_LAYOUTS ? designQuoteText(designFromParams((k) => sp.get(k))) : undefined;
     return {
       plan,
       layout: layout || undefined,
@@ -302,7 +296,7 @@ export function SendAPlanForm() {
             {attachedConfig.layout && attachedConfig.layout in ROOM_LAYOUTS
               ? ROOM_LAYOUTS[attachedConfig.layout as keyof typeof ROOM_LAYOUTS].name
               : attachedConfig.layout}{" "}
-            · {attachedConfig.collection} · {attachedConfig.finish} · {attachedConfig.ceiling} ft ceiling
+            · {(COLLECTIONS as Record<string, { name: string }>)[attachedConfig.collection ?? ""]?.name ?? attachedConfig.collection} · {(FINISHES as Record<string, { name: string }>)[attachedConfig.finish ?? ""]?.name ?? attachedConfig.finish} · {attachedConfig.ceiling} ft ceiling
             {attachedConfig.plan && <><br />{attachedConfig.plan}</>}
           </p>
         </div>
