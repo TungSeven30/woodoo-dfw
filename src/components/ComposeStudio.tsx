@@ -24,7 +24,7 @@ import {
   activeLook, applyLook, designFromParams, designToParams, finishLine, planDesign, withDoor,
   type StudioDesign, type Swatch,
 } from "@/studio/design";
-import { describeSlot, moveOptions } from "@/studio/describe";
+import { describeSlot, listPieces, moveOptions, rangeFits } from "@/studio/describe";
 import { Stage, type StageHandle, type StageView } from "@/studio/ui/Stage";
 import { WallInput } from "@/studio/ui/WallInput";
 import { getSavedSnapshot, parseSaved, subscribeSaved, writeSaved, type SavedDesign } from "@/studio/ui/saved";
@@ -78,6 +78,8 @@ export function ComposeStudio() {
   const [view, setView] = useState<StageView>("room");
   const [picked, setPicked] = useState<string | null>(null);
   const [mode, setMode] = useState<"3d" | "plan-only" | "starting">("starting");
+  // Undo and redo replace the wall boxes too, so rejected text does not outlive the change.
+  const [wallEpoch, setWallEpoch] = useState(0);
   const [wallErrors, setWallErrors] = useState<Partial<Record<WallKey, string>>>({});
   const [shownErrors, setShownErrors] = useState<Partial<Record<WallKey, boolean>>>({});
   const [toast, setToast] = useState("");
@@ -124,6 +126,7 @@ export function ComposeStudio() {
   };
   const step = useCallback((type: "undo" | "redo") => {
     dispatch({ type });
+    setWallEpoch((n) => n + 1);
     setWallErrors({});
     setShownErrors({});
     setLive(type === "undo" ? "Undone." : "Redone.");
@@ -148,6 +151,16 @@ export function ComposeStudio() {
   const pick = (slot: string | null) => {
     setPicked(slot);
     if (slot) panel.current?.scrollTo?.({ top: 0 });
+  };
+
+  /** From the list, focus follows the piece in and out, so a keyboard never loses its place. */
+  const pickFromList = (slot: string) => {
+    pick(slot);
+    window.setTimeout(() => document.getElementById("cs-piece-title")?.focus(), 30);
+  };
+  const closePiece = () => {
+    setPicked(null);
+    window.setTimeout(() => (document.getElementById("compose-piece") ?? document.getElementById(`cs-tab-${tab}`))?.focus({ preventScroll: true }), 30);
   };
 
   /** Stops an action while a wall box holds something unreadable, and takes the visitor to it. */
@@ -322,8 +335,8 @@ export function ComposeStudio() {
           {piece && (
             <section className="cs-piece" aria-label={`Selected: ${piece.title}`}>
               <div className="cs-row">
-                <h2 className="cs-h">{piece.title}</h2>
-                <button type="button" className="cs-linkbtn" onClick={() => setPicked(null)}>Done</button>
+                <h2 className="cs-h" id="cs-piece-title" tabIndex={-1}>{piece.title}</h2>
+                <button type="button" className="cs-linkbtn" onClick={closePiece}>Done</button>
               </div>
               <p className="cs-size">{piece.size}</p>
               {piece.front && (
@@ -339,6 +352,7 @@ export function ComposeStudio() {
                   label="Range width"
                   value={String(piece.range)}
                   options={[["30", "30″"], ["36", "36″"]]}
+                  allowed={(v) => Number(v) === piece.range || rangeFits(d, v === "36" ? 36 : 30)}
                   onChange={(v) => set("range", (x) => ({ ...x, edits: { ...x.edits, rangeIn: v === "36" ? 36 : 30 } }), `${v} inch range.`)}
                 />
               )}
@@ -352,6 +366,7 @@ export function ComposeStudio() {
                   ))}
                 </div>
               )}
+              {piece.range && !rangeFits(d, piece.range === 36 ? 30 : 36) && <p className="cs-note">A {piece.range === 36 ? 30 : 36}″ range does not fit with the wall and pieces as they are.</p>}
               {moves && !moves.left && !moves.right && <p className="cs-note">No other spot on this wall fits it.</p>}
               {piece.note && <p className="cs-note">{piece.note}</p>}
             </section>
@@ -405,7 +420,7 @@ export function ComposeStudio() {
               <Group title="Walls." q="Type your measurements.">
                 {WALL_SPECS[d.layout].map((spec) => (
                   <WallInput
-                    key={`${d.layout}-${spec.key}`}
+                    key={`${d.layout}-${spec.key}-${wallEpoch}`}
                     id={`compose-wall-${spec.key}`}
                     spec={spec}
                     measured={d.measured[spec.key] ?? walls[spec.key]}
@@ -453,6 +468,7 @@ export function ComposeStudio() {
                   <Segment label="Appliance fronts" value={d.appliances} options={[["steel", "Steel"], ["panel", "Behind doors"]]} onChange={(v) => set("appliances", (x) => ({ ...x, appliances: v }))} />
                 </Group>
               )}
+              <PiecePicker pieces={listPieces(plan, d)} onPick={pickFromList} />
             </>
           )}
 
@@ -581,11 +597,27 @@ function Group({ title, q, children }: { title: string; q?: string; children: Re
   );
 }
 
-function Segment<T extends string>({ label, value, options, onChange, idPrefix }: { label: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (v: T) => void; idPrefix?: string }) {
+/** Tapping the room, as a list: for a keyboard, a screen reader, or a small target. */
+function PiecePicker({ pieces, onPick }: { pieces: Array<{ slot: string; name: string }>; onPick: (slot: string) => void }) {
+  const [slot, setSlot] = useState("");
+  const now = pieces.some((p) => p.slot === slot) ? slot : (pieces[0]?.slot ?? "");
+  return (
+    <Group title="One piece at a time.">
+      <div className="cs-pick">
+        <select id="compose-piece" aria-label="Cabinet or appliance" value={now} onChange={(e) => setSlot(e.target.value)}>
+          {pieces.map((p) => <option key={p.slot} value={p.slot}>{p.name}</option>)}
+        </select>
+        <button type="button" id="compose-piece-open" className="cs-choice" disabled={!now} onClick={() => onPick(now)}>Change it</button>
+      </div>
+    </Group>
+  );
+}
+
+function Segment<T extends string>({ label, value, options, onChange, idPrefix, allowed }: { label: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (v: T) => void; idPrefix?: string; allowed?: (v: T) => boolean }) {
   return (
     <div className="cs-segment" role="group" aria-label={label}>
       {options.map(([id, name]) => (
-        <button key={id} type="button" id={idPrefix ? `${idPrefix}${id}` : undefined} aria-pressed={value === id} onClick={() => onChange(id)}>{name}</button>
+        <button key={id} type="button" id={idPrefix ? `${idPrefix}${id}` : undefined} aria-pressed={value === id} disabled={allowed ? !allowed(id) : false} onClick={() => onChange(id)}>{name}</button>
       ))}
     </div>
   );

@@ -28,7 +28,7 @@ Judge every visual change from the `room` camera at 16:9, next to real Woodoo ph
 
 - Tap a thing to change that thing. Choices for the whole room live in five tabs.
 - Touch targets are 44 px or more. The room stays on screen while a phone visitor changes it.
-- Text is at least 12 px and passes 4.5:1. Every choice works from a keyboard.
+- Text is at least 12 px and passes 4.5:1. Every choice works from a keyboard, including picking one piece (Cabinets, One piece at a time).
 - Amber marks the selected piece and measurements. Nothing else.
 - Say what changed in plain words. No invented prices, lead times or stock.
 - With no 3D, the floor plan takes its place and everything except the photo and the 3D model still works.

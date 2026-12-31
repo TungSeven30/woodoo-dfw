@@ -1,5 +1,5 @@
 import type { StudioDesign } from "./design";
-import { tryMove, type PlannedRoom } from "@/engine/kitchen-planner";
+import { planWithEdits, tryMove, type PlannedRoom } from "@/engine/kitchen-planner";
 
 /** What the visitor tapped, in words, and what they can do with it. */
 export interface Picked {
@@ -47,6 +47,18 @@ export function rightStep(plan: PlannedRoom, slot: string): 1 | -1 {
   const rot = c?.rotYDeg ?? 0;
   if (slot.startsWith("IS")) return 1;
   return rot === 0 || rot === -90 ? 1 : -1;
+}
+
+/** Whether this range width fits here without undoing any of the visitor's other edits. */
+export const rangeFits = (d: StudioDesign, rangeIn: 30 | 36): boolean => !planWithEdits(d.layout, d.measured, d.ceiling, { ...d.edits, rangeIn }).dropped;
+
+/** Every piece that can be selected, by name, in plan order. The same choices as tapping the room. */
+export function listPieces(plan: PlannedRoom, d: StudioDesign): Array<{ slot: string; name: string }> {
+  const slots = new Set([...plan.cabinets, ...plan.fixtures].flatMap((x) => (x.slot ? [x.slot] : [])));
+  return [...slots].flatMap((slot, i) => {
+    const p = describeSlot(plan, d, slot);
+    return p ? [{ slot, name: `${i + 1}. ${p.title}, ${p.size}` }] : [];
+  });
 }
 
 export function moveOptions(plan: PlannedRoom, d: StudioDesign, slot: string) {

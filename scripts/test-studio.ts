@@ -1,7 +1,7 @@
 import { COLLECTIONS, isValidFinishForCollection, type CollectionSlug, type FinishSlug, type LayoutId } from "../src/config/site";
 import { LAYOUT_ORDER } from "../src/config/layouts";
 import { checkPlan } from "../src/engine/kitchen-planner";
-import { describeSlot, moveOptions } from "../src/studio/describe";
+import { describeSlot, listPieces, moveOptions, rangeFits } from "../src/studio/describe";
 import { LOOKS, activeLook, applyLook, defaultDesign, designFromParams, designQuoteText, designToParams, planDesign, withDoor, type StudioDesign } from "../src/studio/design";
 import { buildRoom } from "../src/studio/build";
 import { roomFor } from "../src/studio/room";
@@ -88,6 +88,23 @@ for (const layout of LAYOUT_ORDER) {
     if (p.movable) for (const e of Object.values(moveOptions(plan, d, slot))) if (e) whole({ ...d, edits: e }, `${layout} ${slot} move`);
   }
 }
+
+// Range widths: what is offered holds, and nothing else the visitor did is lost.
+let refused = 0;
+for (const layout of LAYOUT_ORDER) {
+  if (layout === "vanity") continue;
+  for (const v of [90, 93, 96, 100, 108, 120, 132, 144, 168]) {
+    const d = read(`layout=${layout}&back=${v}&side=${v}&length=${v}&island=96`);
+    ok(listPieces(planDesign(d).plan, d).length > 3, `${layout} ${v} has no piece list`);
+    for (const w of [30, 36] as const) {
+      const { plan, dropped } = planDesign({ ...d, edits: { ...d.edits, rangeIn: w } });
+      if (!rangeFits(d, w)) { refused++; continue; }
+      const r = plan.fixtures.find((f) => f.kind === "range");
+      ok(!dropped && r && Math.round(r.widthIn ?? 0) === w, `${layout} ${v}: ${w} inch range was offered but is not there`);
+    }
+  }
+}
+ok(refused > 0, "no wall was too short for a range, so the refusal is untested");
 console.log(`taps: ${taps} pieces`);
 for (const c of Object.keys(COLLECTIONS) as CollectionSlug[]) for (const l of LOOKS) whole(withDoor(applyLook(defaultDesign(), l), c), `${l.id} with ${c}`);
 

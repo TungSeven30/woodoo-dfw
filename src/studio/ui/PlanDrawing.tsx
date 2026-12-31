@@ -14,7 +14,8 @@ export function PlanDrawing({ plan, measured, selected, onPick }: { plan: Planne
   const at = (x: number, z: number, rot = 0) => `translate(${x} ${z}) rotate(${-rot})`;
   const base = plan.cabinets.filter((c) => !(c.yIn ?? 0));
   const upper = plan.cabinets.filter((c) => (c.yIn ?? 0) > 0);
-  const label = (k: WallKey, drawn: number) => formatFeetInches(measured[k] ?? drawn);
+  // Outside what a layout can draw, the line is shorter or longer than the wall, so it says so.
+  const label = (k: WallKey, drawn: number) => ((measured[k] ?? drawn) === drawn ? formatFeetInches(drawn) : `${formatFeetInches(drawn)} drawn`);
 
   const dims: Array<{ x1: number; y1: number; x2: number; y2: number; text: string }> = [];
   for (const s of WALL_SPECS[plan.layoutId]) {
