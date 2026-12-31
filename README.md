@@ -46,6 +46,7 @@ Every provisional brand string, contact detail, feature flag, and cabinet dimens
 | `HUBSPOT_ACCESS_TOKEN` | *(unset)* | Enables `HubSpotAdapter` inside `POST /api/leads` |
 | `RESEND_API_KEY` | *(unset)* | Enables `ResendEmailAdapter` inside `POST /api/leads` |
 | `LEAD_INBOX_EMAIL` | *(unset)* | Recipient email for `ResendEmailAdapter` |
+| `LEAD_LOCAL_INBOX` | *(unset)* | `1` lets a production build count `.leads/inbox.ndjson` as delivery. For offline audits only; needed by the `verify:*` scripts |
 | `TURNSTILE_SECRET_KEY` / `HCAPTCHA_SECRET_KEY` | *(unset)* | Enforces server-side Turnstile or hCaptcha verification on `POST /api/leads` |
 
 All editable site copy lives in `src/config/content.ts`. All room layout floor plans live in `src/config/layouts.ts`.
@@ -56,6 +57,7 @@ All editable site copy lives in `src/config/content.ts`. All room layout floor p
 
 - **Parametric Cabinet Generator (`src/engine/cabinet-generator.ts`):** Generates frameless full-overlay boxes with an exact **2.0 mm reveal**, no face frame or centre stile, factory-finished sides, stacked uppers for 8 / 9 / 10 ft ceilings, and 3-inch crown molding. Stand-in box dimensions are flagged `PLACEHOLDER_DIMS` until confirmed against the Woodoo PDF catalog.
 - **Exact Hungarian Morphing (`src/engine/layout-morpher.ts`):** Matches panels 1-to-1 across L-Shape, Galley, Island, Bath Vanity, and U-Shape layouts using Kuhn–Munkres assignment with altitude-stratified non-colliding curved flight lanes.
+- **Kitchen studio (`/compose`, `src/studio/`):** An enclosed, daylit room drawn from the visitor's own wall lengths. The planner (`src/engine/kitchen-planner.ts`) decides what fits, `build.ts` makes it at true size, and `room-view.ts` draws it. Rules and the look standard are in `DESIGN.md`. Checks: `npm run test:planner` and `npm run test:studio`.
 - **Real CC0 Scanned Wood PBR & Physical Light Wipe (`src/engine/materials.ts`):** Progressive low-res WebP boot upgraded in the background to Basis Universal `.ktx2` maps + warm studio HDRI reflections + custom world-space grazing light-wipe transition shader + edge-banding normal differentiation.
 - **Lazy-Loaded Procedural Web Audio Foley (`src/engine/sound.ts`):** Off by default; lazy-loaded only when toggled on. Synthesizes pentatonic wood tocks, concealed hinge clicks, soft-close slides, airy light-wipe sweeps, and subtle room tone capped at 8 simultaneous voices.
 - **Tier A / B / C & Reduced Motion (`src/engine/device-tier.ts`):** Full desktop WebGL2 (Tier A), portrait-composed adaptive mobile WebGL2 (Tier B), art-directed pre-rendered stills & muted loops exported directly from the same 3D scenes (Tier C), and strictly static stills under `prefers-reduced-motion`.

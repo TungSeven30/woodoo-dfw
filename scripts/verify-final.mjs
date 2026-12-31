@@ -183,13 +183,15 @@ async function main() {
 
     console.log("  4a. Loading /compose...");
     await e2e.goto(`${BASE_URL}/compose?utm_source=qa&utm_campaign=launch`, { waitUntil: "load" });
-    await e2e.waitForSelector("#compose-layout-galley", { timeout: 15000 });
+    await e2e.waitForSelector("#cs-tab-room", { timeout: 15000 });
     await e2e.waitForTimeout(900);
     // Use DOM click dispatch to avoid SwiftShader continuous rAF starving Playwright actionability retries
+    await e2e.click("#cs-tab-room");
     await e2e.evaluate(() => {
       document.getElementById("compose-layout-galley")?.click();
     });
     await e2e.waitForTimeout(250);
+    await e2e.click("#cs-tab-cabinets");
     await e2e.evaluate(() => {
       document.getElementById("compose-collection-slim-shaker")?.click();
     });
@@ -198,10 +200,12 @@ async function main() {
       document.getElementById("compose-finish-iron-black")?.click();
     });
     await e2e.waitForTimeout(250);
+    await e2e.click("#cs-tab-room");
     await e2e.evaluate(() => {
       document.getElementById("compose-ceiling-10")?.click();
     });
     await e2e.waitForTimeout(250);
+    await e2e.click("#cs-tab-yours");
     await e2e.evaluate(() => {
       document.getElementById("compose-save-btn")?.click();
     });
@@ -211,17 +215,21 @@ async function main() {
     console.log("  4b. Shared URL saved:", sharedUrl);
 
     await e2e.goto(sharedUrl, { waitUntil: "load" });
-    await e2e.waitForSelector("#compose-layout-galley", { timeout: 15000 });
+    await e2e.waitForSelector("#cs-tab-room", { timeout: 15000 });
     await e2e.waitForTimeout(2200); // let 3D Galley Iron Black render cleanly
+    await e2e.click("#cs-tab-room");
     const galleyPressed = await e2e.getAttribute("#compose-layout-galley", "aria-pressed");
+    const ceil10Pressed = await e2e.getAttribute("#compose-ceiling-10", "aria-pressed");
+    await e2e.click("#cs-tab-cabinets");
     const slimPressed = await e2e.getAttribute("#compose-collection-slim-shaker", "aria-pressed");
     const ironPressed = await e2e.getAttribute("#compose-finish-iron-black", "aria-pressed");
-    const ceil10Pressed = await e2e.getAttribute("#compose-ceiling-10", "aria-pressed");
     await e2e.screenshot({ path: path.join(SHOTS_DIR, "compose-studio.png") });
 
-    console.log("  4c. Navigating to /showroom via Get this quoted...");
+    console.log("  4c. Get a quote carries the design to /quote, then /showroom...");
     await e2e.evaluate(() => document.getElementById("compose-get-quoted")?.click());
-    await e2e.waitForURL("**/showroom**", { timeout: 15000 });
+    await e2e.waitForURL("**/quote**", { timeout: 15000 });
+    await e2e.waitForSelector("#attached-compose-summary", { timeout: 10000 });
+    await e2e.goto(`${BASE_URL}/showroom${new URL(e2e.url()).search}`, { waitUntil: "load" });
     await e2e.waitForSelector("#attached-compose-summary", { timeout: 10000 });
     const attachedText = await e2e.textContent("#attached-compose-summary");
     await e2e.fill("#visit-name", "Jordan Mercer");
@@ -274,7 +282,7 @@ async function main() {
         slimPressed === "true" &&
         ironPressed === "true" &&
         ceil10Pressed === "true",
-      attachedConfigOnShowroom: Boolean(attachedText && attachedText.includes("iron-black")),
+      attachedConfigOnShowroom: Boolean(attachedText && /iron.black/i.test(attachedText)),
       showroomConfirmed: Boolean(visitConfirmText && visitConfirmText.includes("LD-")),
       planUploadMassingPreviewShown: hasMassingPreview,
       planConfirmed: Boolean(planConfirmText && planConfirmText.includes("LD-")),
