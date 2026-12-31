@@ -333,7 +333,7 @@ export function ComposeStudio() {
 
         <div className="cs-body" id="cs-body" ref={panel} role="tabpanel" aria-labelledby={`cs-tab-${tab}`}>
           {piece && (
-            <section className="cs-piece" aria-label={`Selected: ${piece.title}`}>
+            <section className="cs-piece" aria-label={`Selected: ${piece.title}`} onKeyDown={(e) => e.key === "Escape" && closePiece()}>
               <div className="cs-row">
                 <h2 className="cs-h" id="cs-piece-title" tabIndex={-1}>{piece.title}</h2>
                 <button type="button" className="cs-linkbtn" onClick={closePiece}>Done</button>

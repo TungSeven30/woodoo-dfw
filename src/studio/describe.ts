@@ -50,7 +50,13 @@ export function rightStep(plan: PlannedRoom, slot: string): 1 | -1 {
 }
 
 /** Whether this range width fits here without undoing any of the visitor's other edits. */
-export const rangeFits = (d: StudioDesign, rangeIn: 30 | 36): boolean => !planWithEdits(d.layout, d.measured, d.ceiling, { ...d.edits, rangeIn }).dropped;
+export function rangeFits(d: StudioDesign, rangeIn: 30 | 36): boolean {
+  const next = planWithEdits(d.layout, d.measured, d.ceiling, { ...d.edits, rangeIn });
+  const drawn = next.plan.fixtures.find((f) => f.kind === "range")?.widthIn ?? 0;
+  if (Math.round(drawn) !== rangeIn) return false;
+  // A move the walls already ruled out is not something this width would undo.
+  return !next.dropped || planWithEdits(d.layout, d.measured, d.ceiling, d.edits).dropped;
+}
 
 /** Every piece that can be selected, by name, in plan order. The same choices as tapping the room. */
 export function listPieces(plan: PlannedRoom, d: StudioDesign): Array<{ slot: string; name: string }> {

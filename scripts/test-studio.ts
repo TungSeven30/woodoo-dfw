@@ -104,6 +104,28 @@ for (const layout of LAYOUT_ORDER) {
     }
   }
 }
+// A move that a shorter wall already ruled out must not block the other width.
+let stale = 0;
+for (const layout of LAYOUT_ORDER) {
+  if (layout === "vanity") continue;
+  const wide = read(`layout=${layout}&back=216&side=156&length=216&island=132`);
+  const { plan } = planDesign(wide);
+  for (const slot of new Set(plan.fixtures.map((f) => f.slot).filter(Boolean) as string[])) {
+    for (const e of Object.values(moveOptions(plan, wide, slot))) {
+      if (!e) continue;
+      for (const v of [96, 108, 120, 144]) {
+        const d = { ...read(`layout=${layout}&back=${v}&side=${v}&length=${v}&island=84`), edits: e };
+        if (!planDesign(d).dropped) continue;
+        stale++;
+        for (const w of [30, 36] as const) {
+          const plain = rangeFits({ ...d, edits: { ...e, moves: undefined } }, w);
+          ok(rangeFits(d, w) === plain, `${layout} ${v} ${slot}: a dropped move changes whether a ${w} inch range is offered`);
+        }
+      }
+    }
+  }
+}
+ok(stale > 0, "no move was dropped by a shorter wall, so that case is untested");
 ok(refused > 0, "no wall was too short for a range, so the refusal is untested");
 console.log(`taps: ${taps} pieces`);
 for (const c of Object.keys(COLLECTIONS) as CollectionSlug[]) for (const l of LOOKS) whole(withDoor(applyLook(defaultDesign(), l), c), `${l.id} with ${c}`);
